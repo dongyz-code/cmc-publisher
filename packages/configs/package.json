@@ -7,9 +7,13 @@
     "build": "rimraf build && tsc",
     "lint": "tsc --noEmit"
   },
+  "dependencies": {
+    "@repo/types": "workspace:^"
+  },
   "devDependencies": {
     "@m170/tsconfig": "^2.0.0",
-    "@m170/types": "^2.0.1",
+    "@types/node": "^24.19.0",
+    "rimraf": "^6.1.3",
     "typescript": "^6.0.3"
   }
 }

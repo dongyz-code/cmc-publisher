@@ -1,64 +1,62 @@
-import { registerFastifyGlobalPlugins } from '@repo/fastify';
+import { mkdirSync } from 'node:fs';
+
+import {
+  fastifyStaticDefaultRender,
+  registerFastifyGlobalPlugins,
+} from '@repo/fastify';
 import Fastify from 'fastify';
 
-import { ApiError, DEFAULT_ERROR_CODE } from './errors.js';
-import { handlePublishAction } from './router/publish-action.js';
+import { ROOT } from './configs/env.js';
+import { DIRS } from './configs/dirs.js';
+import { registerRoutes } from './router/register/index.js';
 import type { TaskStore } from './store/tasks.js';
-import { startWorker } from './worker.js';
-
-function headerValue(value: string | string[] | undefined) {
-  if (Array.isArray(value)) return value[0] ?? '';
-  return value ?? '';
-}
+import { startWorker } from './hooks/customer-content/worker.js';
 
 export function buildApp(options: { store: TaskStore; runner?: boolean }) {
+  mkdirSync(DIRS.STATIC, { recursive: true });
+
   const app = Fastify({
-    bodyLimit: 10 * 1024 * 1024,
-    logger: false,
+    trustProxy: true,
+    routerOptions: {
+      ignoreTrailingSlash: true,
+    },
+    logger: {
+      level: 'error',
+    },
+    /** 限制 body 大小 50M */
+    bodyLimit: 2 ** 20 * 50,
   });
 
   registerFastifyGlobalPlugins({
     instance: app,
     plugins: {
+      cookie: { secret: ROOT.authorization.jwt_secret },
       cors: {
-        origin: true,
+        origin: ROOT.MEDO_PROD ? [] : true,
         methods: ['GET', 'POST', 'OPTIONS'],
         credentials: true,
       },
+      multipart: {},
+      formbody: {},
+      static: ROOT.MEDO_PROD
+        ? []
+        : [
+            {
+              index: false,
+              list: { format: 'html', render: fastifyStaticDefaultRender },
+              root: DIRS.STATIC,
+              prefix: '/static/',
+            },
+          ],
     },
   });
 
-  app.addHook('preSerialization', async (_request, _reply, payload) => {
-    return { data: payload };
-  });
-
-  app.setErrorHandler((error, _request, reply) => {
-    const code = error instanceof ApiError ? error.code : DEFAULT_ERROR_CODE;
-    const msg = error instanceof Error ? error.message : '服务异常';
-    reply
-      .status(200)
-      .type('application/json; charset=utf-8')
-      .send(JSON.stringify({ error: { code, msg } }));
-  });
-
-  app.post('/api/publish-action', async (request) => {
-    return handlePublishAction(
-      request.body,
-      {
-        now: new Date(),
-        ip: request.ip,
-        operator: '',
-        nickname: '',
-        userAgent: headerValue(request.headers['user-agent']),
-      },
-      options.store,
-    );
-  });
+  registerRoutes(app, options.store);
 
   const stop = options.runner ? startWorker(options.store) : () => {};
   app.addHook('onClose', async () => {
     stop();
-    options.store.close();
+    await options.store.close();
   });
 
   return app;

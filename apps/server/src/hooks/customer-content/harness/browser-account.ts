@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 
-import { browsersDir } from '../config.js';
+import { browsersDir } from '@/configs/dirs.js';
 
 const PORT_START = 9300;
 const PORT_END = 9399;

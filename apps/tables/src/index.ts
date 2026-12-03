@@ -29,7 +29,7 @@ export function helper<T extends CreateOptCustom<ColType>>(data: T) {
   return data;
 }
 
-/** 通用表。发布任务本身仍在 server 的 sqlite，这里是后续业务表的起点。 */
+/** 发布服务使用的 PostgreSQL 表。 */
 export const models = {
   /** 系统内部用户。 */
   users: helper({
@@ -118,6 +118,57 @@ export const models = {
         comment: '任务完成的时间',
         noNull: false,
       }),
+    },
+  }),
+
+  /** 渠道发布账号。同一渠道、品牌、名称只有一条。 */
+  publish_account: helper({
+    comment: '渠道发布账号',
+    union: [{ index: 'UNIQUE', fields: ['channel', 'brand', 'name'] }],
+    cols: {
+      account_id: BASE.uuid({
+        primary: true,
+        comment: '账号ID',
+      }),
+      name: BASE.varchar255({ comment: '账号名称' }),
+      channel: BASE.varchar255({ comment: '渠道', index: true }),
+      brand: BASE.varchar255({ comment: '品牌', index: true }),
+      headless: BASE.bool({ comment: '是否无头浏览器' }),
+      browser_status: BASE.varchar255({ comment: '浏览器状态', index: true }),
+      login_status: BASE.varchar255({ comment: '登录态', index: true }),
+      login_checked_at: BASE.timestamp({
+        comment: '最近一次登录检查时间',
+        noNull: false,
+      }),
+      endpoint: BASE.text({ comment: '浏览器调试地址', noNull: false }),
+      debug_port: BASE.int4({ comment: '浏览器调试端口', noNull: false }),
+      browser_pid: BASE.int4({ comment: '浏览器进程', noNull: false }),
+      create_timestamp: BASE.timestamp({ comment: '创建时间', index: true }),
+      last_update_timestamp: BASE.timestamp({ comment: '最后更新时间' }),
+    },
+  }),
+
+  /** 发布任务。 */
+  publish_task: helper({
+    comment: '发布任务',
+    cols: {
+      task_id: BASE.uuid({
+        primary: true,
+        comment: '任务ID',
+      }),
+      account_id: BASE.uuid({ comment: '账号ID', index: true }),
+      account_name: BASE.varchar255({ comment: '账号名称' }),
+      title: BASE.text({ comment: '标题' }),
+      channel: BASE.varchar255({ comment: '渠道', index: true }),
+      brand: BASE.varchar255({ comment: '品牌', index: true }),
+      original_content: BASE.text({ comment: '正文' }),
+      submit: BASE.bool({ comment: '是否允许真正发布' }),
+      status: BASE.varchar255({ comment: '任务状态', index: true }),
+      url: BASE.text({ comment: '发布链接', noNull: false }),
+      error_message: BASE.text({ comment: '错误信息', noNull: false }),
+      queued_at: BASE.timestamp({ comment: '入队时间', noNull: false, index: true }),
+      create_timestamp: BASE.timestamp({ comment: '创建时间', index: true }),
+      last_update_timestamp: BASE.timestamp({ comment: '最后更新时间' }),
     },
   }),
 };

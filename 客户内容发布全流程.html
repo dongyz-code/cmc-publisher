@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>客户内容发布全流程</title>
+<style>
+:root{--bg:#ffffff;--surface:#f7f8fa;--text:#1f2328;--muted:#57606a;--line:#d8dee4;
+--blue:#0a54a8;--blue-bg:#e8f1fc;--teal:#0b7a5b;--teal-bg:#e4f5ee;--amber:#95600b;--amber-bg:#fdf2dd;
+--pink:#a1325e;--pink-bg:#fceaf1;--red:#b02a2a;--red-bg:#fcebeb;--purple:#5a3fa8;--purple-bg:#efebfb;}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 32px 56px;background:var(--bg);color:var(--text);
+font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+font-size:14px;line-height:1.65}
+h1{font-size:22px;font-weight:600;margin:0 0 6px}
+h2{font-size:17px;font-weight:600;margin:34px 0 14px;padding-bottom:8px;border-bottom:2px solid var(--line)}
+h3{font-size:14px;font-weight:600;margin:20px 0 10px}
+p{margin:8px 0;color:var(--muted)}
+.sub{color:var(--muted);font-size:13px;margin-bottom:24px}
+.flow{display:flex;align-items:stretch;gap:0;flex-wrap:wrap;margin:14px 0}
+.box{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surface);flex:1 1 150px;min-width:140px}
+.box .t{font-weight:600;font-size:14px;margin-bottom:4px}
+.box .s{font-size:12px;color:var(--muted)}
+.arrow{align-self:center;color:var(--muted);padding:0 8px;font-size:18px;flex:0 0 auto}
+.b-blue{background:var(--blue-bg);border-color:#b6d3f2}
+.b-teal{background:var(--teal-bg);border-color:#a8e0cc}
+.b-amber{background:var(--amber-bg);border-color:#f0d69c}
+.b-pink{background:var(--pink-bg);border-color:#f0bcd2}
+.b-red{background:var(--red-bg);border-color:#f2bcbc}
+.b-purple{background:var(--purple-bg);border-color:#cfc2f2}
+.note{border-left:4px solid var(--line);padding:10px 14px;margin:12px 0;background:var(--surface);border-radius:0 8px 8px 0}
+.note.red{border-color:var(--red);background:var(--red-bg)}
+.note.amber{border-color:var(--amber);background:var(--amber-bg)}
+.note.teal{border-color:var(--teal);background:var(--teal-bg)}
+.note .k{font-weight:600;margin-right:8px}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:var(--surface);font-weight:600}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;
+background:#eef1f4;padding:1px 5px;border-radius:4px;word-break:break-all}
+.step{display:flex;gap:14px;align-items:flex-start;margin:12px 0}
+.num{flex:0 0 26px;height:26px;border-radius:50%;background:var(--blue);color:#fff;
+display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
+.step .body{flex:1}
+.step .body .t{font-weight:600;margin-bottom:2px}
+.step .body .d{font-size:13px;color:var(--muted)}
+.small{font-size:12px;color:var(--muted)}
+hr{border:0;border-top:1px solid var(--line);margin:30px 0}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;margin-right:6px;vertical-align:middle}
+.badge.man{background:var(--purple-bg);color:var(--purple)}
+.badge.auto{background:var(--teal-bg);color:var(--teal)}
+.badge.stop{background:var(--red-bg);color:var(--red)}
+ol,ul{margin:8px 0;padding-left:22px}
+li{margin:5px 0}
+</style>
+</head>
+<body>
+
+<h1>客户内容发布全流程</h1>
+<div class="sub">人工环节（紫标）与自动环节（绿标）串联 · 从收到稿件到民福康链接回传的完整闭环</div>
+
+<h2>总览</h2>
+<div class="flow">
+<div class="box b-purple"><div class="t">0 收稿分池</div><div class="s">人工：项目 / 日期 / 数量 / 标记</div></div>
+<div class="arrow">→</div>
+<div class="box b-blue"><div class="t">1 稿件池</div><div class="s">项目区隔 · 批次 · 判重</div></div>
+<div class="arrow">→</div>
+<div class="box b-teal"><div class="t">2 登录+发布</div><div class="s">独立通道 → 探登录 → 串行 → 复核</div></div>
+<div class="arrow">→</div>
+<div class="box b-amber"><div class="t">3 入表同步</div><div class="s">总表 / 模板 / 飞书 / 民福康</div></div>
+</div>
+
+<h2>0. 内容存入前：人工收稿与三池分流 <span class="badge man">人工</span></h2>
+
+<div class="step"><div class="num">1</div><div class="body">
+<div class="t">收到内容</div><div class="d">用户交付一批稿件（docx），落地前先做三步标注。</div></div></div>
+
+<div class="step"><div class="num">2</div><div class="body">
+<div class="t">区分项目 · 打三类标记</div><div class="d">按项目归类；标注<b>日期</b>、<b>数量</b>、<b>稿件标记</b>（客户正式稿 / 自撰内测 / 搬运内测 / 单渠道测试 / 代号稿）。标记直接决定后续 B 列代号和飞书去留。</div></div></div>
+
+<div class="step"><div class="num">3</div><div class="body">
+<div class="t">分三个目录池存放</div><div class="d">同一批稿按用途复制/移动到三个池，职责互不重叠。</div></div></div>
+
+<table>
+<tr><th style="width:20%">目录池</th><th style="width:26%">实际路径</th><th style="width:24%">写入规则</th><th>清删规则</th></tr>
+<tr><td><b>项目文件汇总</b></td><td>逻辑目录（归档全量）</td><td><b>只新增，不删减</b><br>不作为发布池</td><td>不清删，永久留档</td></tr>
+<tr><td><b>各项目发布池</b></td><td><code>incoming\各客户项目自动发布文章\&lt;项目&gt;\</code></td><td>只放待发布内容<br>支持批次子文件夹</td><td><b>发完一批，手动清删一批</b></td></tr>
+<tr><td><b>to民福康整理池</b></td><td><code>incoming\to民福康待整理成Excel\</code></td><td>按批次子文件夹归档待整理稿</td><td><b>整理表完成一批，手动清删一批</b></td></tr>
+</table>
+
+<div class="note red"><span class="k">注意</span>发布池清删后缺口统计会以"当前目录"为准；已发记录仍在总表，不受影响。⛔ 不要为了"表好看"删稿。</div>
+
+<h3>民福康链接回传闭环 <span class="badge man">人工</span> + <span class="badge auto">自动核对</span></h3>
+<div class="flow">
+<div class="box b-purple"><div class="t">整理表交付</div><div class="s">两版 xlsx 给到民福康</div></div>
+<div class="arrow">→</div>
+<div class="box b-purple"><div class="t">链接人工回传</div><div class="s">贴回对应批次目录</div></div>
+<div class="arrow">→</div>
+<div class="box b-teal"><div class="t">WorkBuddy 核对</div><div class="s">项目 / 标记 / 批次</div></div>
+<div class="arrow">→</div>
+<div class="box b-teal"><div class="t">按规则入三表</div><div class="s">总表 / 模板 / 飞书</div></div>
+</div>
+<div class="note teal"><span class="k">口径</span>回传链接匹配以 <b>Word 源文件</b>为权威（正文首段 + 全文 + basename），⛔ 不按标题判重。民福康链接形态 <code>mfk_&lt;slug&gt;</code>。</div>
+
+<hr>
+
+<h2>1. 项目区隔与稿件识别 <span class="badge auto">自动</span></h2>
+<div class="flow">
+<div class="box b-blue"><div class="t">项目注册表</div><div class="s">tools/projects.py 唯一出处</div></div>
+<div class="arrow">→</div>
+<div class="box b-blue"><div class="t">三重命名</div><div class="s">短名 / 标准名 / 全名</div></div>
+<div class="arrow">→</div>
+<div class="box b-blue"><div class="t">批次识别</div><div class="s">子文件夹直接标注，不反推</div></div>
+</div>
+<ul>
+<li>池路径：<code>incoming\各客户项目自动发布文章\&lt;短名&gt;（&lt;标准名&gt;）\*.docx</code>，<code>docx_files()</code> 递归取稿，排除 <code>~$</code> 锁文件。</li>
+<li>标题：<code>projects.docx_title</code> 取正文首段；批次子文件夹/控制变量稿必须走 <code>docx_path()</code>，否则静默回退文件名。</li>
+<li>客户稿：B 列完整标题，进飞书。内测稿：B 列加 <code>【自撰内测-XX】</code> 等代号，<b>绝不进飞书</b>。</li>
+<li>用户改过的名称/取值先当有意为之（如「固本咳喘颗」少「粒」字），有疑问先问。</li>
+</ul>
+
+<h2>2. 选稿、缺口与判重 <span class="badge auto">自动</span></h2>
+<div class="step"><div class="num">1</div><div class="body">
+<div class="t">缺口扫描</div><div class="d"><code>_tmp/gap_all.py --md</code> 全项目汇总；<code>_gap_customer_*.py</code> 排除内测。cover 偏小，数字只是粗算，⛔ 不照数字盲发。</div></div></div>
+<div class="step"><div class="num">2</div><div class="body">
+<div class="t">逐篇复核</div><div class="d">按 I 列完整路径 + 标题 + 后台实抓逐篇核；<b>同标题 ≠ 重发</b>，标题相似要正文 md5 比全文。正文不同 = 变量稿，各自发。</div></div></div>
+<div class="step"><div class="num">3</div><div class="body">
+<div class="t">发布状态口径</div><div class="d">未通过/审核未通过 = 发过；只有从未发布过才算缺口；审核中/已下架仍算未完成；抖音「限制自己可见」算已发。</div></div></div>
+<div class="step"><div class="num">4</div><div class="body">
+<div class="t">选稿过滤</div><div class="d">带价格/费用的稿自媒体也违规（扫正文实质价格，不只标题）；抖音每条 5 词、禁竞品药名；含真 Word 表格须转 HTML；线上标题 ≤30 字。</div></div></div>
+<div class="step"><div class="num">5</div><div class="body">
+<div class="t">产出</div><div class="d">sel.json（标题、正文 HTML、tags、源文件路径）。</div></div></div>
+<div class="note red"><span class="k">教训</span>头条曾报 34 篇缺口，basename 粗算的假象——标题在总表都有记录（不同文件名发过）。正文比过才发现 0 真缺口。</div>
+
+<h2>3. 渠道规则 <span class="badge auto">自动</span></h2>
+<table>
+<tr><th style="width:18%">渠道</th><th style="width:24%">额度</th><th>规则与限制</th></tr>
+<tr><td>自有站</td><td>无上限</td><td>1 篇 = 7 域名；疾病字典 32hex 数组；达克宁必挂足癣+体股癣</td></tr>
+<tr><td>搜狐</td><td>5 篇/号/天，9 号 = 45</td><td>一号一独立通道；多号分散、每项目匀到不同号；单号 ≤5 篇（超量静默失败）；1 篇记 2 行（www + 手机搜狐），不占双倍额度</td></tr>
+<tr><td>今日头条</td><td>20 篇/号/天，3 号 = 60</td><td>率真精灵 9227 常掉登录；线上标题 ≤30；body_plain 压单换行</td></tr>
+<tr><td>抖音</td><td>10 篇/天</td><td>每条 5 话题，禁竞品药名；图文 ≤20 字；链接 <code>/note/&lt;19位&gt;</code></td></tr>
+<tr><td>百家号</td><td>15 篇/天（账号级硬限）</td><td>当前暂停（用户 11-26 明确），此处记真实发布规则备恢复；单账号跨项目共用 15 篇额度；到量后无报错、最后一步 <code>定位失败[发布]: null</code>，凑够 15 篇即收工；链接 <code>http://baijiahao.baidu.com/s?id=&lt;19位&gt;</code>（⛔ 不写 preview）</td></tr>
+<tr><td>微信公众号</td><td>不限</td><td>只存草稿、用户自己发表；每篇独立 PIL 封面（首条 1000×425、其余 1000×1000）；仅法赞/雷考/达克宁按预设</td></tr>
+<tr><td>民福康</td><td>—</td><td>见第 0 节回传闭环；链接 <code>mfk_&lt;slug&gt;</code></td></tr>
+</table>
+<div class="note"><span class="k">权威</span>额度以 <code>tools/quotas.py</code> 为准，随账号数扩容 ⛔ 别写死；计数 = 总表 E 列当日 + 渠道匹配；每批发完立即入表，否则额度算错会分错号。编辑器页面「还能发 N 篇」是最高权威。</div>
+
+<h2>4. 各平台登录与通道规则 <span class="badge man">人工登录</span> + <span class="badge auto">自动操作</span></h2>
+
+<h3>4.1 多账号隔离机制（通用）</h3>
+<div class="flow">
+<div class="box b-blue"><div class="t">独立 Edge 实例</div><div class="s">一号一进程 · 独立端口</div></div>
+<div class="arrow">→</div>
+<div class="box b-blue"><div class="t">独立用户目录</div><div class="s">各自 Cookie / LocalStorage 落盘</div></div>
+<div class="arrow">→</div>
+<div class="box b-teal"><div class="t">CDP 端口操作</div><div class="s">脚本只填发，不碰登录</div></div>
+</div>
+<ul>
+<li><b>核心</b>：每个账号 = 一个独立 Edge 进程 + 独立调试端口 + 独立 <code>user-data-dir</code>。端口只是"遥控器地址"，真正隔离登录态的是用户目录。</li>
+<li><b>登录一次即持久化</b>：登录态写进该账号目录的磁盘文件，浏览器关掉文件仍在。下次起通道指定同一目录 → 读回 Cookie → 免登录。所以<b>通道关掉不删 profile</b>。</li>
+<li><b>新号铁律</b>：全新端口 + <b>全新</b>目录，⛔ 绝不复用已有 profile（Cookie 混在一起会串号）；同一目录同时只开一个实例。</li>
+<li><b>掉登录识别</b>：页面跳公开首页 <code>mp.sohu.com/</code>（显示"登录"）或 <code>clientAuth</code>（短信验证）→ 停下喊用户重登，⛔ 不绕。登录后若多个标签混着，先关掉公开页标签只留后台页，否则脚本选错标签报 <code>editor not ready</code>。</li>
+<li><b>新搜狐号流程</b>：起通道 → 用户登录 → <code>_sohu_account_probe.mjs</code> 读账号名 + accountId（取后台 API <code>accountId=&lt;9位&gt;</code> 众数，⛔ 非 119436 公告号）→ <code>_register_sohu_account.py</code> 登记 → <code>sync_skill_copies.py --apply</code>。</li>
+</ul>
+<div class="note amber"><span class="k">资源</span>同时开十几个 Edge 实例会报「系统资源不足」，需错开起。端口一览：<code>9222</code> 通用/旧头条/脉脉搜狐/微信/抖音/百家；<code>9223</code> 脉脉爱健康、<code>9224</code> 阿白爱科普、<code>9225</code> 慢慢看明白、<code>9226</code> 路边见闻、<code>9227</code> 雪后小路、<code>9228</code> 闲里有光、<code>9229</code> 飘逸的小草、<code>9231</code> 旧日闲人、<code>9232</code> 面朝大海的小豆丁、<code>9233</code> 早起看云、<code>9234</code> 山前来信；<code>9230</code> 头条·在乡村间感受田园宁静；<code>9301/9302</code> 科普站。</div>
+
+<h3>4.2 各平台发布规则</h3>
+<table>
+<tr><th style="width:16%">平台</th><th style="width:26%">登录 / 通道</th><th>发布规则与坑</th></tr>
+<tr><td>搜狐</td><td>11 个号各独立通道；掉登录跳公开首页，或触发短信验证（clientAuth）</td><td><b>分配前必查 <code>quotas.py</code> 各号剩余</b>，满额号分稿 = 卡在 <code>addarticle?contentStatus=1</code> 草稿页静默失败；抓 ID 按标题模糊匹配会串号（代号/标题只差几字），<b>抓完必核 ID 唯一性</b>，按后台精确标题修正；控制变量稿标题雷同 → 线上标题加代号前缀区分；1 篇 = 2 行（www + 手机搜狐），J 列写实际账号名，account_id 要断言新号不为空。</td></tr>
+<tr><td>今日头条</td><td>9227 率真精灵、9230 在乡村间感受田园宁静（9222 旧号易掉登录）</td><td><code>run_tt_publish.py</code> 按 <code>CDP_PORT/TT_ACCOUNT</code> 推断账号，入表用 <code>ACCOUNT_OVERRIDE</code>；payload <code>--payload</code> 必绝对路径且带 <code>--proj</code>；端口优先级 <code>--cdp-port &gt; CDP_PORT &gt; EDGE_CDP_PORT</code>；线上标题 ≤30（超长取副标题，B 列仍记完整）；<code>no-json</code> 可能实际发了要后台核；<code>body_plain</code> 做 <code>html.unescape()</code>，<code>content_html</code> 不动。</td></tr>
+<tr><td>抖音</td><td>9222 默认 profile；登录态在作品页</td><td><code>make_dy_picks</code> 默认抓到已发老稿 → 指定批次要手工 picks，按 <code>projects.docx_title()</code> 口径；摘要 ≤30 字、话题补到 5 个、禁竞品药名；<code>TIMEOUT</code> 用 API <code>work_list</code> 核实是否真发，未发再单独重发；链接以标题为 key，长标题抓不到用 API 取唯一 ID。</td></tr>
+<tr><td>百家号</td><td>9222（脉脉爱健康，ID 1879170674011788）；封面库可切图库</td><td><b>当前暂停</b>，以下为真实发布规则：<code>prepare_bj_sel.py --proj</code>（三级判重：标题/去标点/I列文件名，排除 done 清单与 hold_titles，按主标题轮转；<code>BJ_LIMIT</code> 默认10）→ <code>run_bj_publish.py --proj X 起 止 [间隔]</code>。<b>标题用完整标题</b>（历史 48 字正常，⛔ 不截断）；封面文字 = 标题去标点前 15 字（AI 封面上限 15，同批撞车时用 <code>BJ_COVER</code> 按篇指定）。<b>封面策略：AI 优先，AI 不可用自动切免费正版图库</b>（<code>--cover-auto-lib "&lt;项目关键词&gt;"</code>，关键词取 <code>projects.bj_cover_kw</code>；探到 AI 配额用尽 errno 303001246 当天后续直接走图库并记状态文件；强制图库 <code>--cover-lib</code>，强制只用 AI <code>--no-cover-auto-lib</code>）。单篇 2~4 分钟（编辑器+AI封面70~120s+发布+回后台抓ID），单篇超时 900s。<b>到量 15 篇后无报错</b>——前面全正常、最后 <code>定位失败[发布]: null</code>（发布按钮 disabled），别误判成失败重试。审核状态用 <code>bj_backfill_review.py</code> 走后台证据链回填（publish=已发布 / rejected=审核未通过 / pending|analyze=审核中 / draft=草稿 / withdrawn=已撤回；ID 不一致或 MISS 拒绝写盘）。</td></tr>
+<tr><td>微信公众号</td><td>9222；<code>appmsgpublish?sub=list</code> 补链接</td><td>只存草稿、用户自己发表；每篇独立 PIL 封面（首条 1000×425、其余 1000×1000），payload 每项必写 <code>cover_img</code>+<code>cover_re</code>；<code>bodyHasEnd:false</code> 多因 HTML 实体 → 只对 <code>body_plain</code> 做 <code>html.unescape()</code>；E 列 = 实际发表日；仅法赞/雷考/达克宁按预设。</td></tr>
+<tr><td>科普站</td><td>9301/9302（EdgeCDP-medomino）</td><td><code>mn_publish.mjs</code> 必须带 <code>CDP_PORT=9302</code>，否则串端口；1 篇 = 7 域名，C 列写中文渠道名（⛔ 不用域名）；疾病字典 32hex 数组，达克宁必挂足癣+体股癣；<b>按标题判重</b>——同标题不同正文会被跳过，须加区分标题再发；删文先 unpublish 再 remove。</td></tr>
+</table>
+<div class="note red"><span class="k">通用</span>脚本 FAIL ≠ 没发。每批按账号回查后台，找不到时先查该行 J 列登记的发布账号抓没抓，别直接判草稿/删除。发布前先列计划等用户确认，长批次后台跑。</div>
+
+<h2>5. 发布流程 <span class="badge auto">自动</span></h2>
+<div class="flow">
+<div class="box b-teal"><div class="t">起通道</div><div class="s">一号一独立 Edge + 全新 profile</div></div>
+<div class="arrow">→</div>
+<div class="box b-teal"><div class="t">探登录态</div><div class="s">看落地页，未登录不得登记</div></div>
+<div class="arrow">→</div>
+<div class="box b-teal"><div class="t">单篇试跑</div><div class="s">验证通路</div></div>
+<div class="arrow">→</div>
+<div class="box b-teal"><div class="t">批量发布</div><div class="s">逐平台串行，长批后台跑</div></div>
+</div>
+<ul>
+<li>⭐⭐ <b>先列计划、用户确认后再发</b>：起通道 → 探登录态 → 逐平台串行（重抓后台 → 选稿自检 → 单篇试跑 → 批量 → 后台复核 → 入表 → 飞书）。⛔ 别漏自有站（1 篇 = 7 行）。</li>
+<li>一号一独立通道：独立端口 + 全新 user-data-dir，绝不复用已有 profile。通道关掉不保留该号信息。</li>
+<li>搜狐正文只给 <code>text/html</code>（setData text/plain 会洗掉 h2）；头条 <code>body_plain</code> 做 <code>html.unescape()</code>，<code>content_html</code> 不动。</li>
+<li>跨 0 点按每篇实际发布时刻分日期，不能整批写一个日期。</li>
+</ul>
+<div class="note red"><span class="k">铁律</span><b>脚本 FAIL ≠ 没发</b>：每批按账号回查后台。搜狐看编辑器剩余额度、头条看内容管理、抖音看作品页。找不到时要先查该行 J 列登记的发布账号抓没抓，别直接判草稿/删除。</div>
+
+<h2>6. 后台复核与状态回填 <span class="badge auto">自动</span></h2>
+<ul>
+<li>状态一律以后台重抓为准，脚本回读不可信：搜狐全量翻页抓 <code>li.content-item</code>；头条内容管理按 ID；抖音作品页。</li>
+<li>公开页 302 = 未通过；抖音 <code>144</code> + <code>self_see=true</code> = 限制自己可见（如实记）。</li>
+<li>刷 H 列按 F 列核心 ID 精确匹配；老内容换渠道重发沿用原批次（⛔ 别按发布日期反推）。</li>
+<li>飞书【平台审核状态】列用 <code>_feishu_status_sync.py</code> 写。⛔ <code>feishu_sync</code> 只补缺失行，不改已有行状态——两个都要跑。</li>
+<li>对账口径 = 总表 vs 飞书两张表；导入模板是交付物、用户自行清理旧数据，⛔ 不作为对账基准，行数不一致正常。</li>
+</ul>
+
+<h2>7. 入表与收尾 <span class="badge auto">自动</span></h2>
+<div class="flow">
+<div class="box b-teal"><div class="t">总表</div><div class="s">权威，A-K 列</div></div>
+<div class="arrow">→</div>
+<div class="box b-blue"><div class="t">内容资产模板</div><div class="s">--append --apply</div></div>
+<div class="arrow">→</div>
+<div class="box b-blue"><div class="t">飞书同步</div><div class="s">内测稿不进</div></div>
+<div class="arrow">→</div>
+<div class="box b-pink"><div class="t">民福康整理表</div><div class="s">两版独立新文件</div></div>
+</div>
+<ul>
+<li>总表 E = 实际发布日、I = Word 路径、J = 实际账号、K = 批次；写前查 <code>~$</code> 锁，备份到 <code>_tmp\_table_backups</code>。</li>
+<li>模板只装 ≥2026-09-28（手机搜狐镜像行豁免日期闸）；日常只用 <code>--append --apply</code>（无参 = 清空重写）。</li>
+<li>搜狐镜像 roll/news 域名：历史全部搜狐不限时间，数据源 = 总表 ∪ 飞书并集，幂等；新增镜像域名要同步 <code>MIRROR_HOSTS</code>。</li>
+<li><b>民福康两版</b>：<code>文章整理表_N篇_日期.xlsx</code>（5 列内部台账）+ <code>to民福康文章整理表_N篇_日期.xlsx</code>（3 列交付版）；A:C 逐格一致；标题取正文首段；标记=实际代号；含真 Word 表格的稿不进。</li>
+<li>所有登记时间北京时间；改工具后跑 <code>tools/sync_skill_copies.py --apply</code>（6 副本）。</li>
+<li>破坏性写盘：dry-run + 备份 + 复查，如实报告改/跳行数；⛔ 不为「表好看」删稿，额度挡住就留真缺口。</li>
+</ul>
+
+<h2>固定节点与特殊稿型</h2>
+<ul>
+<li>达克宁 11-10/11-19/11-30；雷诺考特 11-11/11-20/11-25，每次 8 篇含公众号（只存草稿）。稿件由用户发布当天/前一天给到，池空正常 ⛔ 别催稿。</li>
+<li>代号稿只发真标题，登记 <code>【自撰内测-&lt;代号&gt;】真标题</code>；含真 Word 表格须解析 <code>w:tbl</code> 转 HTML 插回。</li>
+<li>科普站删文须先 unpublish 再 remove；药价稿从民福康两版删除并重排序号（其他平台记录不动）。</li>
+<li>济川 11-17 两批已解封 = 正式客户稿、进飞书。</li>
+</ul>
+
+</body>
+</html>

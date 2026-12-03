@@ -8,9 +8,13 @@ export type PublishTaskStatus =
   | 'running'
   | 'success'
   | 'failed'
-  | 'cancelled';
+  | 'cancelled'
+  | 'login_required';
 
 export type BrowserStatus = 'closed' | 'open';
+
+/** unknown 还没探过。ready 可以发。login_required 要等人重新登录，不能发。 */
+export type LoginStatus = 'unknown' | 'ready' | 'login_required';
 
 export type PublishAccount = {
   account_id: string;
@@ -19,6 +23,8 @@ export type PublishAccount = {
   brand: string;
   headless: boolean;
   browser_status: BrowserStatus;
+  login_status: LoginStatus;
+  login_checked_at: string | null;
   endpoint: string | null;
   debug_port: number | null;
   create_timestamp: string;
@@ -60,6 +66,7 @@ export type PublishAction = {
         channel?: string;
         brand?: string;
         name?: string;
+        login_status?: LoginStatus | '';
       };
       limit: { current: number; size: number };
     };
@@ -92,6 +99,14 @@ export type PublishAction = {
     req: { account_id: string };
     resp: 'ok';
   };
+  /** 附着到该账号浏览器，用 Harness 看当前是不是已登录。不输入密码，不发布。 */
+  'account.check': {
+    req: { account_id: string };
+    resp: {
+      login_status: Exclude<LoginStatus, 'unknown'>;
+      error_message: string | null;
+    };
+  };
   create: {
     req: {
       account_id: string;
@@ -106,7 +121,7 @@ export type PublishAction = {
       /** 默认 false，入队后只保存草稿。true 才允许提交发布。 */
       submit?: boolean;
     };
-    resp: { task_id: string; status: 'pending' };
+    resp: { task_id: string; status: 'pending' | 'login_required' };
   };
   queue: {
     req: Record<string, never>;

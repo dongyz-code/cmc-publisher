@@ -4,3 +4,5 @@ node_modules
 .dsh
 .env
 data
+/static
+/.playwright-mcp

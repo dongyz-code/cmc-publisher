@@ -1,0 +1,4 @@
+.conf
+/.turbo
+/build
+node_modules

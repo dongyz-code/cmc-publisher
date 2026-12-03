@@ -4,7 +4,8 @@
     "rootDir": "src",
     "outDir": "build",
     "declaration": true,
-    "removeComments": false
+    "removeComments": false,
+    "types": ["node"]
   },
   "include": ["src"]
 }
