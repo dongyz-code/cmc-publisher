@@ -1,0 +1,15 @@
+{
+  "name": "@repo/configs",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": "./build/index.js",
+  "scripts": {
+    "build": "rimraf build && tsc",
+    "lint": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@m170/tsconfig": "^2.0.0",
+    "@m170/types": "^2.0.1",
+    "typescript": "^6.0.3"
+  }
+}

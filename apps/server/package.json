@@ -1,0 +1,29 @@
+{
+  "name": "@repo/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "rimraf build && tsc",
+    "dev": "tsx src/index.ts",
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/publish-action.test.ts",
+    "harness:init": "bash scripts/setup.sh",
+    "harness:dev": "bash scripts/dsh.sh publisher --patch harness/browser.cordis.yml --no-open",
+    "config": "bash scripts/dsh.sh publisher --patch harness/browser.cordis.yml --dump-config",
+    "dsh": "bash scripts/dsh.sh"
+  },
+  "dependencies": {
+    "@repo/fastify": "workspace:^",
+    "@repo/types": "workspace:^",
+    "fastify": "^5.12.5"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "@m170/tsconfig": "^2.0.0",
+    "@types/node": "^24.19.0",
+    "rimraf": "^6.1.3",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

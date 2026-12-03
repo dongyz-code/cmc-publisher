@@ -1,0 +1,8 @@
+{
+  "extends": "@m170/tsconfig/node",
+  "compilerOptions": {
+    "rootDir": "src",
+    "skipLibCheck": false
+  },
+  "include": ["src"]
+}

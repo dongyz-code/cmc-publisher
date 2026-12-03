@@ -1,0 +1,17 @@
+{
+  "name": "@repo/types",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts"
+    }
+  },
+  "dependencies": {
+    "@m170/types": "^2.0.1"
+  },
+  "devDependencies": {
+    "@m170/tsconfig": "^2.0.0",
+    "typescript": "^6.0.3"
+  }
+}

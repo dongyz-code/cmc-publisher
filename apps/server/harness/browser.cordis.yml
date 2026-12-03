@@ -1,0 +1,8 @@
+# 官方 browser-use：只登记一个 provider。浏览器操作由插件提供。
+# 需要看见窗口或已登录的 Chrome 时，把 mode 改成 attach，并填写 endpoint。
+- insert:
+    - name: '@deepseek-ai/dsh-browser-use'
+    - name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp'
+      config:
+        mode: launch
+        headless: true

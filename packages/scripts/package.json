@@ -1,0 +1,22 @@
+{
+  "name": "@pkg/scripts",
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "rimraf build && tsc",
+    "build:prune": "tsx src/turbo-prune/index.ts",
+    "format": "tsx src/format.ts",
+    "lint": "tsc --noEmit",
+    "wt": "tsx src/worktree/index.ts"
+  },
+  "devDependencies": {
+    "@clack/prompts": "^1.8.1",
+    "@m170/scripts": "^1.0.13",
+    "@m170/tsconfig": "^2.0.0",
+    "@m170/utils": "^3.0.6",
+    "@types/node": "^24.19.0",
+    "chalk": "^6.0.1",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

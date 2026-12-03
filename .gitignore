@@ -1,0 +1,16 @@
+node_modules
+*.log
+.turbo
+/.omc
+/.cursor
+/.agents
+/skills-lock.json
+/.worktree
+/temp
+.dsh
+.env
+data
+apps/server/tasks/*
+!apps/server/tasks/.gitkeep
+apps/server/results/*
+!apps/server/results/.gitkeep

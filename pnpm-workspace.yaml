@@ -1,0 +1,19 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+allowBuilds:
+  '@alicloud/openapi-core': false
+  '@deepseek-ai/dsh-subprocess-local': true
+  core-js: false
+  es5-ext: false
+  esbuild: true
+  koffi: true
+  node-pty: true
+  protobufjs: true
+  sharp: false
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - '@m170/*'
+  - '@medomino/*'
+overrides:
+  'vite': '^8'

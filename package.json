@@ -1,0 +1,34 @@
+{
+  "name": "cmc-publisher",
+  "version": "0.0.0",
+  "private": true,
+  "description": "文章发布服务。任务与回写在本仓库，浏览器执行复用 DeepSeek Harness。",
+  "scripts": {
+    "build": "turbo build",
+    "build:prune": "cd packages/scripts && pnpm build:prune",
+    "dev": "turbo dev --filter=@repo/server",
+    "dsh": "pnpm --filter @repo/server dsh",
+    "format": "cd packages/scripts && pnpm format",
+    "harness:dev": "pnpm --filter @repo/server harness:dev",
+    "harness:init": "pnpm --filter @repo/server harness:init",
+    "config": "pnpm --filter @repo/server config",
+    "pkg:sort": "sort-package-json package.json \"apps/*/package.json\" \"packages/*/package.json\"",
+    "test": "turbo test",
+    "wt": "cd packages/scripts && pnpm wt"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@ianvs/prettier-plugin-sort-imports": "^4.7.1",
+    "@m170/eslint-config": "^1.0.3",
+    "eslint": "^10.11.0",
+    "prettier": "^3.9.9",
+    "rimraf": "^6.1.3",
+    "sort-package-json": "^4.0.0",
+    "turbo": "^2.11.5",
+    "typescript-eslint": "^8.70.1"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.4.1"
+}

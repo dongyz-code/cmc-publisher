@@ -1,0 +1,31 @@
+{
+  "name": "@repo/fastify",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": "./build/index.js",
+  "types": "./build/index.d.ts",
+  "scripts": {
+    "build": "rimraf build && tsc",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.2",
+    "@fastify/cors": "^11.3.0",
+    "@fastify/formbody": "^9.0.0",
+    "@fastify/multipart": "^10.1.2",
+    "@fastify/static": "^10.1.5",
+    "@m170/utils": "^3.0.6",
+    "fastify": "^5.12.5",
+    "jsonwebtoken": "^9.0.3",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@m170/tsconfig": "^2.0.0",
+    "@m170/types": "^2.0.1",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^24.19.0",
+    "tsc-alias": "1.9.5",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

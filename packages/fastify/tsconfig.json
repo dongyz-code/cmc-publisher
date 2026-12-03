@@ -1,0 +1,12 @@
+{
+  "extends": "@m170/tsconfig/node",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "build",
+    "declaration": true,
+    "removeComments": false,
+    "types": ["node"],
+    "esModuleInterop": true
+  },
+  "include": ["src"]
+}
