@@ -12,8 +12,8 @@ import {
 } from '@/configs/dirs.js';
 import { runProfile, taskTimeoutMs } from '@/configs/static.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
-import type { LoginCheck, TaskResult } from '@/store/tasks.js';
-import type { PublishAccount, PublishTaskInfo } from '@repo/types';
+import type { TaskResult } from '@/store/tasks.js';
+import type { PublishTaskInfo } from '@repo/types';
 
 export function taskFile(taskId: string) {
   return join(tasksDir, `${taskId}.md`);
@@ -48,28 +48,43 @@ export function writeTaskFile(task: PublishTaskInfo) {
   mkdirSync(tasksDir, { recursive: true });
   const submit = task.submit ? '可以发布' : '只保存草稿，不要点击发布';
   const channel = getChannelPrompt(task.channel);
+
+  const extra: string[] = [];
+  if (task.subtitle) extra.push(`- 副标题（线上标题）：${task.subtitle}`);
+  if (task.tags?.length) extra.push(`- 话题（正好 ${task.tags.length} 个）：${task.tags.join('、')}`);
+  if (task.summary) extra.push(`- 摘要：${task.summary}`);
+  if (task.cover) extra.push(`- 封面：${task.cover}`);
+
   const body = `# 发布任务 ${task.task_id}
 
 - 标题：${task.title}
+${extra.join('\n')}
 - 渠道：${task.channel}
-- 品牌：${task.brand}
-- 账号：${task.account_name}
+- 品牌：${task.brand || '（未指定，按渠道和正文内容判断）'}
+- 账号：${task.account_name ?? ''}
 - 提交：${submit}
 - 浏览器已经附着在这个账号上，不要切换账号，也不要登录其他账号。
+${!task.subtitle || !task.tags?.length || !task.summary || !task.cover ? '- 副标题、话题、摘要、封面未在任务里给出的字段，按渠道规则自行生成，不要停下来询问。' : ''}
 
 渠道规则（按顺序做完，不要跳步）：
 
 ${channel.publish}
 
-正文：
+${task.file_path ? `原始文件：
 
-${task.original_content}
+读取 ${task.file_path}，从中提取正文内容（HTML 格式）用于发布。文件格式可能是 Word 或 PDF，请自行解析。` : `HTML 正文：
 
-完成后把结果写到 results/${task.task_id}.json，不要写到别的路径。JSON 只有这三个字段：
+${task.content_html}
 
-{"url":"","status":"success","error_message":""}
+纯文本正文：
 
-status 只能是 success 或 failed。只存草稿时 url 用空字符串。不要写入 Cookie、验证码或密码。遇到登录页、扫码或验证码时停下来，不要发布，status 写 failed，error_message 写「需要重新登录」。
+${task.content_text || '（未提供。从 HTML 正文提取纯文本，先把 HTML 实体反转义，去掉标签只留文字。）'}`}
+
+完成后把结果写到 results/${task.task_id}.json，不要写到别的路径。JSON 只有这四个字段：
+
+{"url":"","status":"success","error_message":"","remaining_quota":null}
+
+status 只能是 success 或 failed。只存草稿时 url 用空字符串。remaining_quota 是编辑器上显示的剩余篇数（数字），看不到就写 null。不要写入 Cookie、验证码或密码。遇到登录页、扫码或验证码时停下来，不要发布，status 写 failed，error_message 写「需要重新登录」。
 `;
   writeFileSync(taskFile(task.task_id), body, 'utf8');
 }
@@ -79,6 +94,7 @@ export function parseResultText(raw: string): TaskResult {
     url?: unknown;
     status?: unknown;
     error_message?: unknown;
+    remaining_quota?: unknown;
   };
   if (data.status !== 'success' && data.status !== 'failed') {
     throw new Error('结果状态无效');
@@ -90,61 +106,17 @@ export function parseResultText(raw: string): TaskResult {
       typeof data.error_message === 'string' && data.error_message
         ? data.error_message
         : null,
+    remaining_quota:
+      typeof data.remaining_quota === 'number' &&
+      Number.isFinite(data.remaining_quota) &&
+      data.remaining_quota >= 0
+        ? data.remaining_quota
+        : null,
   };
 }
 
 export function readResultFile(taskId: string): TaskResult {
   return parseResultText(readFileSync(resultFile(taskId), 'utf8'));
-}
-
-export function parseLoginText(raw: string): LoginCheck {
-  const data = JSON.parse(raw) as {
-    login_status?: unknown;
-    error_message?: unknown;
-  };
-  if (data.login_status !== 'ready' && data.login_status !== 'login_required') {
-    throw new Error('登录态无效');
-  }
-  return {
-    login_status: data.login_status,
-    error_message:
-      typeof data.error_message === 'string' && data.error_message
-        ? data.error_message
-        : null,
-  };
-}
-
-function loginFile(accountId: string) {
-  return join(tasksDir, `login-${accountId}.md`);
-}
-
-function loginResultFile(accountId: string) {
-  return join(resultsDir, `login-${accountId}.json`);
-}
-
-function writeLoginFile(account: PublishAccount) {
-  mkdirSync(tasksDir, { recursive: true });
-  const channel = getChannelPrompt(account.channel);
-  writeFileSync(
-    loginFile(account.account_id),
-    `# 登录检查 ${account.account_id}
-
-- 渠道：${account.channel}
-- 品牌：${account.brand}
-- 账号：${account.name}
-- 只看当前已经附着的浏览器，不要登录，不要输入密码或验证码，不要切换账号，不要发布。
-- 看到登录页、二维码或短信验证，就是未登录。
-- 看到这个账号已登录的后台，才是已登录。
-${channel.login}
-
-把结果写到 results/login-${account.account_id}.json，不要写到别的路径。JSON 只有这两个字段：
-
-{"login_status":"ready","error_message":""}
-
-login_status 只能是 ready 或 login_required。未登录时 error_message 写「需要重新登录」。不要写入 Cookie、验证码或密码。
-`,
-    'utf8',
-  );
 }
 
 function tail(text: string) {
@@ -153,7 +125,12 @@ function tail(text: string) {
   return trimmed.slice(-2000);
 }
 
-function spawnHarness(patchId: string, endpoint: string, prompt: string) {
+export function spawnHarness(
+  patchId: string,
+  endpoint: string,
+  prompt: string,
+  extraEnv: Record<string, string> = {},
+) {
   const patch = writeAttachPatch(patchId, endpoint);
   return new Promise<{ code: number | null; detail: string }>((resolve, reject) => {
     const child = spawn(
@@ -170,7 +147,7 @@ function spawnHarness(patchId: string, endpoint: string, prompt: string) {
       ],
       {
         cwd: rootDir,
-        env: { ...process.env, DSH_HOME: dshHome },
+        env: { ...process.env, DSH_HOME: dshHome, ...extraEnv },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -218,25 +195,7 @@ export function runPublishTask(task: PublishTaskInfo, endpoint: string): Promise
         status: 'failed' as const,
         url: null,
         error_message: detail || `Harness 退出码 ${code ?? 'unknown'}，没有写回结果`,
-      };
-    }
-  });
-}
-
-/** 发布前确认登录态。看不清就当作未登录，不能接着发。 */
-export function runLoginCheck(account: PublishAccount, endpoint: string): Promise<LoginCheck> {
-  writeLoginFile(account);
-  mkdirSync(resultsDir, { recursive: true });
-  const id = `login-${account.account_id}`;
-  const prompt = `读取 tasks/${id}.md，在当前已经附着的账号浏览器里只检查登录态，并把结果 JSON 写到 results/${id}.json。`;
-
-  return spawnHarness(id, endpoint, prompt).then(({ code, detail }) => {
-    try {
-      return parseLoginText(readFileSync(loginResultFile(account.account_id), 'utf8'));
-    } catch {
-      return {
-        login_status: 'login_required' as const,
-        error_message: detail || `Harness 退出码 ${code ?? 'unknown'}，没有确认登录态`,
+        remaining_quota: null,
       };
     }
   });

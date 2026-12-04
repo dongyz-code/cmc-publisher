@@ -1,18 +1,11 @@
 import { ApiError } from '@/configs/error.js';
+import { ALLOWED_CHANNELS } from '@/store/tasks.js';
 
 import type { LoginStatus, PublishTaskStatus } from '@repo/types';
 
 const LOGIN_STATUSES = new Set<LoginStatus>(['unknown', 'ready', 'login_required']);
 
-const STATUSES = new Set<PublishTaskStatus>([
-  'draft',
-  'pending',
-  'running',
-  'success',
-  'failed',
-  'cancelled',
-  'login_required',
-]);
+const STATUSES = new Set<PublishTaskStatus>(['pending', 'running', 'success', 'failed']);
 
 export function requiredText(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) throw new ApiError('参数异常');
@@ -24,6 +17,11 @@ export function optionalText(value: unknown) {
   if (typeof value !== 'string') throw new ApiError('参数异常');
   const text = value.trim();
   return text || undefined;
+}
+
+export function optionalTextOrNull(value: unknown): string | null {
+  const t = optionalText(value);
+  return t ?? null;
 }
 
 export function parseLimit(value: unknown) {
@@ -55,4 +53,27 @@ export function isUniqueViolation(error: unknown) {
   if (!error || typeof error !== 'object') return false;
   if ('code' in error && (error as { code?: unknown }).code === '23505') return true;
   return error instanceof Error && /duplicate key|unique constraint/i.test(error.message);
+}
+
+/** 入队时校验渠道白名单和必填材料。失败则 throw ApiError。 */
+export function validateEnqueue(body: {
+  channel?: unknown;
+  brand?: unknown;
+  title?: unknown;
+  content_html?: unknown;
+  upload_id?: unknown;
+  content_text?: unknown;
+  subtitle?: unknown;
+  tags?: unknown;
+  cover?: unknown;
+}) {
+  const channel = requiredText(body.channel);
+  if (!ALLOWED_CHANNELS.has(channel)) {
+    throw new ApiError(`不支持的渠道：${channel}`);
+  }
+  requiredText(body.title);
+  // content_html 和 upload_id 二选一，至少要有一个
+  const hasContent = (typeof body.content_html === 'string' && body.content_html.trim()) ||
+    (typeof body.upload_id === 'string' && body.upload_id.trim());
+  if (!hasContent) throw new ApiError('请提供 content_html 或 upload_id');
 }

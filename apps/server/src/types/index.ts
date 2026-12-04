@@ -68,5 +68,12 @@ export type API = {
         resp: unknown;
       };
     };
+    '/publish-task': {
+      '/': {
+        method: 'POST';
+        req: unknown;
+        resp: unknown;
+      };
+    };
   };
 };

@@ -2,6 +2,7 @@ import type { ChannelPrompt } from './type.js';
 
 export const baijiahao: ChannelPrompt = {
   channel: '百家号',
+  loginUrl: 'https://baijiahao.baidu.com/',
   publish: `百家号当前暂停发布。
 
 1. 不要打开百家号编辑器，不要点发布，不要保存草稿。

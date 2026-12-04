@@ -4,6 +4,9 @@ import { prefixMap } from '@/configs/utils.js';
 
 import type { PoolConfigCustom } from '@m170/sql';
 import type {
+  ExportAccount,
+  ExportTask,
+  LoginBlock,
   LoginStatus,
   PublishAccount,
   PublishTaskInfo,
@@ -19,23 +22,61 @@ const publishModels = {
 const ACCOUNT = `${prefixMap.db}publish_account`;
 const TASK = `${prefixMap.db}publish_task`;
 
+/** 各渠道每天每号的发布上限。null 表示不限，0 表示暂停（百家号）。 */
+export const CHANNEL_DAILY_LIMIT: Record<string, number | null> = {
+  搜狐: 5,
+  今日头条: 20,
+  抖音: 10,
+  自有站: null,
+  科普站: null,
+  微信公众号: null,
+  百家号: 0,
+};
+
+/** 本服务接受入队的渠道白名单。 */
+export const ALLOWED_CHANNELS = new Set(Object.keys(CHANNEL_DAILY_LIMIT));
+
+/** 北京时间（UTC+8）当天零点的 UTC 时刻。 */
+export function beijingDayStart(now = new Date()): Date {
+  const utc8ms = now.getTime() + 8 * 3_600_000;
+  const d = new Date(utc8ms);
+  const startUtc8 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return new Date(startUtc8 - 8 * 3_600_000);
+}
+
+/** 北京时间（UTC+8）当天日期字符串，格式 YYYY-MM-DD。 */
+export function beijingDay(now = new Date()): string {
+  const utc8ms = now.getTime() + 8 * 3_600_000;
+  const d = new Date(utc8ms);
+  return d.toISOString().slice(0, 10);
+}
+
 export type CreateAccountInput = {
   account_id: string;
   name: string;
   channel: string;
   brand: string;
+  login_name: string | null;
+  password: string | null;
+  login_url: string | null;
   headless: boolean;
+  daily_quota: number | null;
   now: Date;
 };
 
-export type CreateTaskInput = {
+export type EnqueueInput = {
   task_id: string;
-  account_id: string;
-  account_name: string;
   title: string;
+  subtitle: string | null;
   channel: string;
   brand: string;
-  original_content: string;
+  content_html: string;
+  content_text: string;
+  tags: string[] | null;
+  summary: string | null;
+  cover: string | null;
+  submit: boolean;
+  file_path: string | null;
   now: Date;
 };
 
@@ -59,13 +100,16 @@ export type ListAccountQuery = {
 };
 
 export type TaskResult = {
-  status: 'success' | 'failed' | 'login_required';
+  status: 'success' | 'failed';
   url: string | null;
   error_message: string | null;
+  /** Harness 从平台编辑器读到的发布后剩余篇数，null=未观测。 */
+  remaining_quota: number | null;
 };
 
-export type LoginCheck = {
+export type LoginCheckResult = {
   login_status: 'ready' | 'login_required';
+  login_block: LoginBlock | null;
   error_message: string | null;
 };
 
@@ -74,10 +118,16 @@ type AccountRow = {
   name: string;
   channel: string;
   brand: string;
+  login_url: string | null;
   headless: boolean;
   browser_status: 'closed' | 'open';
   login_status: LoginStatus;
+  login_block: LoginBlock | null;
   login_checked_at: Date | string | null;
+  quota_blocked_at: Date | string | null;
+  daily_quota: number | null;
+  quota_remaining: number | null;
+  quota_day: string | null;
   endpoint: string | null;
   debug_port: number | null;
   browser_pid: number | null;
@@ -87,12 +137,18 @@ type AccountRow = {
 
 type TaskRow = {
   task_id: string;
-  account_id: string;
-  account_name: string;
+  account_id: string | null;
+  account_name: string | null;
   title: string;
+  subtitle: string | null;
   channel: string;
   brand: string;
-  original_content: string;
+  content_html: string;
+  content_text: string | null;
+  tags: string | null;
+  summary: string | null;
+  cover: string | null;
+  file_path: string | null;
   submit: boolean;
   status: PublishTaskStatus;
   url: string | null;
@@ -102,9 +158,19 @@ type TaskRow = {
   last_update_timestamp: Date | string;
 };
 
-function toIso(value: Date | string | null) {
+function toIso(value: Date | string | null | undefined) {
   if (value == null) return null;
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function parseTags(raw: string | null): string[] | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? (v as string[]) : null;
+  } catch {
+    return null;
+  }
 }
 
 function toAccount(row: AccountRow): PublishAccount {
@@ -113,12 +179,17 @@ function toAccount(row: AccountRow): PublishAccount {
     name: row.name,
     channel: row.channel,
     brand: row.brand,
+    login_url: row.login_url,
     headless: row.headless,
     browser_status: row.browser_status,
     login_status: row.login_status ?? 'unknown',
+    login_block: row.login_block ?? null,
     login_checked_at: toIso(row.login_checked_at),
     endpoint: row.endpoint,
     debug_port: row.debug_port,
+    daily_quota: row.daily_quota ?? null,
+    quota_remaining: row.quota_remaining ?? null,
+    quota_day: row.quota_day ?? null,
     create_timestamp: toIso(row.create_timestamp) ?? '',
     last_update_timestamp: toIso(row.last_update_timestamp) ?? '',
   };
@@ -127,12 +198,18 @@ function toAccount(row: AccountRow): PublishAccount {
 function toInfo(row: TaskRow): PublishTaskInfo {
   return {
     task_id: row.task_id,
-    account_id: row.account_id,
-    account_name: row.account_name,
+    account_id: row.account_id ?? null,
+    account_name: row.account_name ?? null,
     title: row.title,
+    subtitle: row.subtitle ?? null,
     channel: row.channel,
     brand: row.brand,
-    original_content: row.original_content,
+    content_html: row.content_html,
+    content_text: row.content_text ?? '',
+    tags: parseTags(row.tags),
+    summary: row.summary ?? null,
+    cover: row.cover ?? null,
+    file_path: row.file_path ?? null,
     submit: row.submit,
     status: row.status,
     url: row.url,
@@ -144,7 +221,7 @@ function toInfo(row: TaskRow): PublishTaskInfo {
 }
 
 function toListItem(row: TaskRow): PublishTaskListItem {
-  const { original_content: _originalContent, ...item } = toInfo(row);
+  const { content_html: _h, content_text: _t, ...item } = toInfo(row);
   return item;
 }
 
@@ -169,7 +246,75 @@ export async function openTaskStore(config: PoolConfigCustom) {
     slient: true,
   });
   await helper.tableInit({ list: ['publish_account', 'publish_task'] });
+  await runMigrations(db);
   return new TaskStore(db, schema);
+}
+
+/** 补全旧表里不存在的约束变更。tableInit 只 ADD COLUMN，不改约束。 */
+async function runMigrations(db: PostgreSql) {
+  // account_id / account_name 在旧表是 NOT NULL，新流程允许为空
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_name TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS password TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_url TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_block VARCHAR(255)`,
+  );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_blocked_at TIMESTAMPTZ`,
+  );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS daily_quota INTEGER`,
+  );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_remaining INTEGER`,
+  );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_day TEXT`,
+  );
+
+  await db.query(
+    `ALTER TABLE ${TASK} ALTER COLUMN account_id DROP NOT NULL`,
+  ).catch(() => {});
+  await db.query(
+    `ALTER TABLE ${TASK} ALTER COLUMN account_name DROP NOT NULL`,
+  ).catch(() => {});
+
+  // 旧列 original_content → content_html
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS content_html TEXT`,
+  );
+  await db.query(
+    `UPDATE ${TASK} SET content_html = original_content WHERE content_html IS NULL AND original_content IS NOT NULL`,
+  ).catch(() => {});
+  // 旧表可能 content_html 是 NOT NULL（刚建的）；对新行不影响
+  await db.query(
+    `ALTER TABLE ${TASK} ALTER COLUMN content_html DROP NOT NULL`,
+  ).catch(() => {});
+
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS content_text TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS subtitle TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS tags TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS summary TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS cover TEXT`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS file_path TEXT`,
+  );
 }
 
 export class TaskStore {
@@ -191,30 +336,48 @@ export class TaskStore {
     return this.db.query<T>(sql, params);
   }
 
+  // ─── 账号 ───────────────────────────────────────────────────────────────
+
   async createAccount(input: CreateAccountInput) {
     await this.query(
       `INSERT INTO ${ACCOUNT} (
-        account_id, name, channel, brand, headless, browser_status, login_status,
+        account_id, name, channel, brand, login_name, password, login_url,
+        headless, browser_status, login_status, login_block, daily_quota,
         endpoint, debug_port, browser_pid, create_timestamp, last_update_timestamp
-      ) VALUES (?, ?, ?, ?, ?, 'closed', 'unknown', NULL, NULL, NULL, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'closed', 'unknown', NULL, ?,
+                NULL, NULL, NULL, ?, ?)`,
       [
-        input.account_id,
-        input.name,
-        input.channel,
-        input.brand,
-        input.headless,
-        input.now,
-        input.now,
+        input.account_id, input.name, input.channel, input.brand,
+        input.login_name, input.password, input.login_url,
+        input.headless, input.daily_quota, input.now, input.now,
       ],
     );
   }
 
   async getAccount(accountId: string): Promise<PublishAccount | undefined> {
     const rows = await this.query<AccountRow>(
-      `SELECT * FROM ${ACCOUNT} WHERE account_id = ?`,
+      `SELECT account_id, name, channel, brand, login_url, headless,
+              browser_status, login_status, login_block, login_checked_at,
+              quota_blocked_at, daily_quota, quota_remaining, quota_day,
+              endpoint, debug_port, browser_pid,
+              create_timestamp, last_update_timestamp
+       FROM ${ACCOUNT} WHERE account_id = ?`,
       [accountId],
     );
     return rows[0] ? toAccount(rows[0]) : undefined;
+  }
+
+  /** 仅在代填登录时读取，不出现在导出或详情。 */
+  async getAccountCredentials(accountId: string) {
+    const rows = await this.query<{
+      login_name: string | null;
+      password: string | null;
+      login_url: string | null;
+    }>(
+      `SELECT login_name, password, login_url FROM ${ACCOUNT} WHERE account_id = ?`,
+      [accountId],
+    );
+    return rows[0] ?? null;
   }
 
   async getAccountRuntime(accountId: string) {
@@ -230,7 +393,9 @@ export class TaskStore {
     return rows[0];
   }
 
-  async listAccounts(query: ListAccountQuery): Promise<{ list: PublishAccount[]; count: number }> {
+  async listAccounts(
+    query: ListAccountQuery,
+  ): Promise<{ list: PublishAccount[]; count: number }> {
     const where: string[] = [];
     const params: unknown[] = [];
     if (query.channel) {
@@ -255,7 +420,12 @@ export class TaskStore {
       params,
     );
     const rows = await this.query<AccountRow>(
-      `SELECT * FROM ${ACCOUNT} ${clause}
+      `SELECT account_id, name, channel, brand, login_url, headless,
+              browser_status, login_status, login_block, login_checked_at,
+              quota_blocked_at, daily_quota, quota_remaining, quota_day,
+              endpoint, debug_port, browser_pid,
+              create_timestamp, last_update_timestamp
+       FROM ${ACCOUNT} ${clause}
        ORDER BY create_timestamp DESC, account_id DESC
        LIMIT ? OFFSET ?`,
       [...params, query.size, (query.current - 1) * query.size],
@@ -263,14 +433,35 @@ export class TaskStore {
     return { list: rows.map(toAccount), count: Number(countRows[0]?.count ?? 0) };
   }
 
-  async updateAccount(accountId: string, patch: { name?: string; headless?: boolean }) {
+  async updateAccount(
+    accountId: string,
+    patch: {
+      name?: string;
+      login_name?: string | null;
+      password?: string | null;
+      login_url?: string | null;
+      headless?: boolean;
+      daily_quota?: number | null;
+    },
+  ) {
     const current = await this.getAccount(accountId);
     if (!current) return false;
+    const creds = await this.getAccountCredentials(accountId);
     await this.query(
       `UPDATE ${ACCOUNT}
-       SET name = ?, headless = ?, last_update_timestamp = ?
+       SET name = ?, login_name = ?, password = ?, login_url = ?,
+           headless = ?, daily_quota = ?, last_update_timestamp = ?
        WHERE account_id = ?`,
-      [patch.name ?? current.name, patch.headless ?? current.headless, new Date(), accountId],
+      [
+        patch.name ?? current.name,
+        'login_name' in patch ? patch.login_name : creds?.login_name ?? null,
+        'password' in patch ? patch.password : creds?.password ?? null,
+        'login_url' in patch ? patch.login_url : creds?.login_url ?? null,
+        patch.headless ?? current.headless,
+        'daily_quota' in patch ? patch.daily_quota ?? null : current.daily_quota,
+        new Date(),
+        accountId,
+      ],
     );
     return true;
   }
@@ -289,7 +480,8 @@ export class TaskStore {
   ) {
     await this.query(
       `UPDATE ${ACCOUNT}
-       SET browser_status = 'open', endpoint = ?, debug_port = ?, browser_pid = ?, last_update_timestamp = ?
+       SET browser_status = 'open', endpoint = ?, debug_port = ?,
+           browser_pid = ?, last_update_timestamp = ?
        WHERE account_id = ?`,
       [input.endpoint, input.debugPort, input.pid, new Date(), accountId],
     );
@@ -298,41 +490,66 @@ export class TaskStore {
   async markBrowserClosed(accountId: string) {
     await this.query(
       `UPDATE ${ACCOUNT}
-       SET browser_status = 'closed', endpoint = NULL, browser_pid = NULL, last_update_timestamp = ?
+       SET browser_status = 'closed', endpoint = NULL, browser_pid = NULL,
+           last_update_timestamp = ?
        WHERE account_id = ?`,
       [new Date(), accountId],
     );
   }
 
-  async applyLoginCheck(accountId: string, check: LoginCheck, now = new Date()) {
+  async applyLoginCheck(
+    accountId: string,
+    check: LoginCheckResult,
+    now = new Date(),
+  ) {
     await this.query(
       `UPDATE ${ACCOUNT}
-       SET login_status = ?, login_checked_at = ?, last_update_timestamp = ?
+       SET login_status = ?, login_block = ?, login_checked_at = ?,
+           last_update_timestamp = ?
        WHERE account_id = ?`,
-      [check.login_status, now, now, accountId],
+      [check.login_status, check.login_block ?? null, now, now, accountId],
     );
   }
 
-  /** 这个账号上还没发出去的任务全部停住，不再进入发布。 */
-  async blockForLogin(accountId: string, message: string, now = new Date()) {
+  async markAccountLoginRequired(accountId: string, now = new Date()) {
     await this.query(
-      `UPDATE ${TASK}
-       SET status = 'login_required', url = NULL, error_message = ?, last_update_timestamp = ?
-       WHERE account_id = ? AND status IN ('running', 'pending')`,
-      [message, now, accountId],
+      `UPDATE ${ACCOUNT}
+       SET login_status = 'login_required', last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [now, accountId],
     );
   }
 
-  async markTaskLoginRequired(taskId: string, message: string, now = new Date()) {
-    const rows = await this.query<{ task_id: string }>(
-      `UPDATE ${TASK}
-       SET status = 'login_required', submit = false, url = NULL, error_message = ?,
-           queued_at = NULL, last_update_timestamp = ?
-       WHERE task_id = ? AND status IN ('draft', 'failed', 'cancelled', 'login_required')
-       RETURNING task_id`,
-      [message, now, taskId],
+  /** 编辑器额度用完，今天不再进入候选。 */
+  async markQuotaBlocked(accountId: string, now = new Date()) {
+    await this.query(
+      `UPDATE ${ACCOUNT}
+       SET quota_blocked_at = ?, last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [now, now, accountId],
     );
-    return rows.length === 1;
+  }
+
+  /**
+   * 用 Harness 观测到的 remaining_quota 矫正预估值。
+   * - 如果 quota_day 不是今天（北京时间），先把 quota_remaining 重置为渠道默认再矫正。
+   * - 如果 remaining_quota === 0，同时写入 quota_blocked_at。
+   */
+  async syncQuotaRemaining(
+    accountId: string,
+    remaining: number,
+    now = new Date(),
+  ) {
+    const day = beijingDay(now);
+    await this.query(
+      `UPDATE ${ACCOUNT}
+       SET quota_remaining = ?,
+           quota_day = ?,
+           quota_blocked_at = CASE WHEN ? = 0 THEN ? ELSE quota_blocked_at END,
+           last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [remaining, day, remaining, now, now, accountId],
+    );
   }
 
   async usedDebugPorts() {
@@ -342,56 +559,50 @@ export class TaskStore {
     return rows.map((row) => row.debug_port);
   }
 
-  async hasActiveTask(accountId: string) {
+  async hasRunningTask(accountId: string) {
     const rows = await this.query<{ task_id: string }>(
       `SELECT task_id FROM ${TASK}
-       WHERE account_id = ? AND status IN ('pending', 'running')
+       WHERE account_id = ? AND status = 'running'
        LIMIT 1`,
       [accountId],
     );
     return rows.length > 0;
   }
 
-  async create(input: CreateTaskInput) {
+  // ─── 任务 ───────────────────────────────────────────────────────────────
+
+  async enqueue(input: EnqueueInput) {
+    const tagsJson = input.tags ? JSON.stringify(input.tags) : null;
     await this.query(
       `INSERT INTO ${TASK} (
-        task_id, account_id, account_name, title, channel, brand, original_content,
-        submit, status, url, error_message, queued_at, create_timestamp, last_update_timestamp
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, false, 'draft', NULL, NULL, NULL, ?, ?)`,
+        task_id, account_id, account_name,
+        title, subtitle, channel, brand,
+        content_html, content_text, tags, summary, cover, file_path,
+        submit, status, url, error_message,
+        queued_at, create_timestamp, last_update_timestamp
+      ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending',
+                NULL, NULL, ?, ?, ?)`,
       [
         input.task_id,
-        input.account_id,
-        input.account_name,
-        input.title,
-        input.channel,
-        input.brand,
-        input.original_content,
-        input.now,
-        input.now,
+        input.title, input.subtitle, input.channel, input.brand,
+        input.content_html, input.content_text, tagsJson,
+        input.summary, input.cover, input.file_path ?? null,
+        input.submit, input.now, input.now, input.now,
       ],
     );
   }
 
-  async enqueue(taskId: string, submit: boolean, now: Date) {
-    const rows = await this.query<{ task_id: string }>(
-      `UPDATE ${TASK}
-       SET status = 'pending', submit = ?, url = NULL, error_message = NULL,
-           queued_at = ?, last_update_timestamp = ?
-       WHERE task_id = ? AND status IN ('draft', 'failed', 'cancelled', 'login_required')
-       RETURNING task_id`,
-      [submit, now, now, taskId],
-    );
-    return rows.length === 1;
-  }
-
   async get(taskId: string): Promise<PublishTaskInfo | undefined> {
-    const rows = await this.query<TaskRow>(`SELECT * FROM ${TASK} WHERE task_id = ?`, [
-      taskId,
-    ]);
+    const rows = await this.query<TaskRow>(
+      `SELECT * FROM ${TASK} WHERE task_id = ?`,
+      [taskId],
+    );
     return rows[0] ? toInfo(rows[0]) : undefined;
   }
 
-  async list(query: ListTaskQuery): Promise<{ list: PublishTaskListItem[]; count: number }> {
+  async list(
+    query: ListTaskQuery,
+  ): Promise<{ list: PublishTaskListItem[]; count: number }> {
     const where: string[] = [];
     const params: unknown[] = [];
     if (query.status) {
@@ -428,7 +639,10 @@ export class TaskStore {
     return { list: rows.map(toListItem), count: Number(countRows[0]?.count ?? 0) };
   }
 
-  async queue(): Promise<{ running: PublishTaskListItem[]; pending: PublishTaskListItem[] }> {
+  async queue(): Promise<{
+    running: PublishTaskListItem[];
+    pending: PublishTaskListItem[];
+  }> {
     const running = await this.query<TaskRow>(
       `SELECT * FROM ${TASK} WHERE status = 'running'
        ORDER BY last_update_timestamp ASC, task_id ASC`,
@@ -443,44 +657,118 @@ export class TaskStore {
     };
   }
 
-  /** 取一条 pending。同一账号已有 running 时跳过，避免两个任务共用一个浏览器。 */
-  async claimNext(): Promise<PublishTaskInfo | undefined> {
-    return this.db.transactions(async (query: Query) => {
-      const rows = await query<TaskRow>(
-        `SELECT * FROM ${TASK}
-         WHERE status = 'pending'
-           AND account_id NOT IN (
-             SELECT account_id FROM ${TASK} WHERE status = 'running'
-           )
-           AND account_id NOT IN (
-             SELECT account_id FROM ${ACCOUNT} WHERE login_status = 'login_required'
-           )
-         ORDER BY queued_at ASC, task_id ASC
-         LIMIT 1
-         FOR UPDATE SKIP LOCKED`,
-      );
-      const row = rows[0];
-      if (!row) return undefined;
-      const now = new Date();
-      await query(
-        `UPDATE ${TASK}
-         SET status = 'running', last_update_timestamp = ?
-         WHERE task_id = ? AND status = 'pending'`,
-        [now, row.task_id],
-      );
-      return { ...toInfo(row), status: 'running' as const, last_update_timestamp: now.toISOString() };
-    });
-  }
-
-  async cancel(taskId: string) {
+  async remove(taskId: string) {
     const rows = await this.query<{ task_id: string }>(
-      `UPDATE ${TASK}
-       SET status = 'cancelled', last_update_timestamp = ?
-       WHERE task_id = ? AND status IN ('draft', 'pending', 'failed', 'login_required')
+      `DELETE FROM ${TASK}
+       WHERE task_id = ? AND status IN ('pending', 'failed')
        RETURNING task_id`,
-      [new Date(), taskId],
+      [taskId],
     );
     return rows.length === 1;
+  }
+
+  /**
+   * 从 pending 里取一条可以立刻执行的任务并锁定为 running。
+   * 百家号任务直接 claim（无需账号），其余渠道需满足账号条件。
+   * 返回 undefined 表示当前没有可发的任务。
+   */
+  async claimNext(): Promise<PublishTaskInfo | undefined> {
+    return this.db.transactions(async (query: Query) => {
+      // 取最多 20 条 pending，按入队时间升序
+      const tasks = await query<TaskRow>(
+        `SELECT * FROM ${TASK}
+         WHERE status = 'pending'
+         ORDER BY queued_at ASC, task_id ASC
+         LIMIT 20
+         FOR UPDATE SKIP LOCKED`,
+      );
+      if (!tasks.length) return undefined;
+
+      const now = new Date();
+      const todayStart = beijingDayStart(now);
+
+      for (const task of tasks) {
+        // 百家号：直接 claim，worker 立即标 failed
+        if (task.channel === '百家号') {
+          await query(
+            `UPDATE ${TASK}
+             SET status = 'running', last_update_timestamp = ?
+             WHERE task_id = ? AND status = 'pending'`,
+            [now, task.task_id],
+          );
+          return toInfo({ ...task, status: 'running', last_update_timestamp: now });
+        }
+
+        // 渠道默认额度（null=无限制，0=跳过渠道，正数=上限）
+        const channelDefault = CHANNEL_DAILY_LIMIT[task.channel] ?? null;
+
+        // brand 为空时按渠道任选账号
+        const brandClause = task.brand ? 'AND a.brand = ?' : '';
+
+        // effective_quota = COALESCE(a.daily_quota, channelDefault)
+        // 账号级 0 表示暂停，渠道级 0 也同样跳过
+        // 额度非空时才做计数检查：count(success today) < effective_quota
+        //
+        // SQL 占位符顺序：
+        //   1. a.channel = ?
+        //   2. (a.brand = ?)  —— 有 brand 时才有
+        //   3. a.quota_blocked_at < ?    (todayStart)
+        //   4. COALESCE(a.daily_quota, ?) IS DISTINCT FROM 0  (channelDefault)
+        //   5. COALESCE(a.daily_quota, ?) IS NULL              (channelDefault)
+        //   6. s.last_update_timestamp >= ?                    (todayStart)
+        //   7. < COALESCE(a.daily_quota, ?)                   (channelDefault)
+        const acctParams: unknown[] = task.brand
+          ? [task.channel, task.brand, todayStart, channelDefault, channelDefault, todayStart, channelDefault]
+          : [task.channel,             todayStart, channelDefault, channelDefault, todayStart, channelDefault];
+
+        const accts = await query<{ account_id: string; name: string }>(
+          `SELECT a.account_id, a.name
+           FROM ${ACCOUNT} a
+           WHERE a.channel = ?
+             ${brandClause}
+             AND a.login_status = 'ready'
+             AND (a.quota_blocked_at IS NULL OR a.quota_blocked_at < ?)
+             AND NOT EXISTS (
+               SELECT 1 FROM ${TASK} r
+               WHERE r.account_id = a.account_id AND r.status = 'running'
+             )
+             AND COALESCE(a.daily_quota, ?) IS DISTINCT FROM 0
+             AND (
+               COALESCE(a.daily_quota, ?) IS NULL
+               OR (
+                 SELECT COUNT(*) FROM ${TASK} s
+                 WHERE s.account_id = a.account_id
+                   AND s.status = 'success'
+                   AND s.last_update_timestamp >= ?
+               ) < COALESCE(a.daily_quota, ?)
+             )
+           ORDER BY a.create_timestamp ASC
+           LIMIT 1`,
+          acctParams,
+        );
+
+        const acct = accts[0];
+        if (!acct) continue;
+
+        await query(
+          `UPDATE ${TASK}
+           SET status = 'running', account_id = ?, account_name = ?,
+               last_update_timestamp = ?
+           WHERE task_id = ? AND status = 'pending'`,
+          [acct.account_id, acct.name, now, task.task_id],
+        );
+
+        return toInfo({
+          ...task,
+          status: 'running',
+          account_id: acct.account_id,
+          account_name: acct.name,
+          last_update_timestamp: now,
+        });
+      }
+
+      return undefined;
+    });
   }
 
   async finish(taskId: string, result: TaskResult) {
@@ -490,5 +778,59 @@ export class TaskStore {
        WHERE task_id = ? AND status = 'running'`,
       [result.status, result.url, result.error_message, new Date(), taskId],
     );
+  }
+
+  /** 发布时登录失效或额度用完：任务回到 pending，清空账号字段。 */
+  async requeueTask(taskId: string, now = new Date()) {
+    await this.query(
+      `UPDATE ${TASK}
+       SET status = 'pending', account_id = NULL, account_name = NULL,
+           url = NULL, error_message = NULL, last_update_timestamp = ?
+       WHERE task_id = ? AND status = 'running'`,
+      [now, taskId],
+    );
+  }
+
+  // ─── 导出 ───────────────────────────────────────────────────────────────
+
+  async exportAccounts(): Promise<ExportAccount[]> {
+    const rows = await this.query<AccountRow>(
+      `SELECT account_id, name, channel, brand, browser_status,
+              login_status, login_block, login_checked_at
+       FROM ${ACCOUNT}
+       ORDER BY create_timestamp ASC, account_id ASC`,
+    );
+    return rows.map((row) => ({
+      account_id: row.account_id,
+      name: row.name,
+      channel: row.channel,
+      brand: row.brand,
+      browser_status: row.browser_status,
+      login_status: row.login_status ?? 'unknown',
+      login_block: row.login_block ?? null,
+      login_checked_at: toIso(row.login_checked_at),
+      qr_image: null, // worker in export fills this
+    }));
+  }
+
+  async exportTasks(): Promise<ExportTask[]> {
+    const rows = await this.query<TaskRow>(
+      `SELECT task_id, channel, brand, title, account_id, account_name,
+              status, url, error_message, queued_at
+       FROM ${TASK}
+       ORDER BY queued_at ASC, task_id ASC`,
+    );
+    return rows.map((row) => ({
+      task_id: row.task_id,
+      channel: row.channel,
+      brand: row.brand,
+      title: row.title,
+      account_id: row.account_id ?? null,
+      account_name: row.account_name ?? null,
+      status: row.status,
+      url: row.url ?? '',
+      error_message: row.error_message,
+      queued_at: toIso(row.queued_at),
+    }));
   }
 }

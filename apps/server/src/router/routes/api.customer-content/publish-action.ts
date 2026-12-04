@@ -1,7 +1,8 @@
 import { ApiError } from '@/configs/error.js';
+import { checkAccount } from '@/hooks/channel-login/check.js';
+import { loginAccount, submitCode } from '@/hooks/channel-login/login.js';
 import {
   accountDetail,
-  checkAccount,
   closeAccount,
   createAccount,
   listAccounts,
@@ -9,10 +10,10 @@ import {
   removeAccount,
   updateAccount,
 } from '@/hooks/customer-content/account.js';
+import { exportAccounts, exportTasks } from '@/hooks/customer-content/export.js';
 import {
-  createTask,
+  enqueueTask,
   listTasks,
-  publishTask,
   removeTask,
   taskDetail,
   taskQueue,
@@ -58,26 +59,35 @@ function createHandler(store: TaskStore) {
     async 'account.close'({ body }: HandlerInput<'account.close'>) {
       return { 'account.close': await closeAccount(store, body) };
     },
+    async 'account.login'({ body }: HandlerInput<'account.login'>) {
+      return { 'account.login': await loginAccount(store, body) };
+    },
+    async 'account.submit-code'({ body }: HandlerInput<'account.submit-code'>) {
+      return { 'account.submit-code': await submitCode(store, body) };
+    },
     async 'account.check'({ body }: HandlerInput<'account.check'>) {
       return { 'account.check': await checkAccount(store, body) };
     },
-    async create({ body, now }: HandlerInput<'create'>) {
-      return { create: await createTask(store, body, now) };
+    async 'task.enqueue'({ body, now }: HandlerInput<'task.enqueue'>) {
+      return { 'task.enqueue': await enqueueTask(store, body, now) };
     },
-    async publish({ body, now }: HandlerInput<'publish'>) {
-      return { publish: await publishTask(store, body, now) };
+    async 'task.queue'() {
+      return { 'task.queue': await taskQueue(store) };
     },
-    async queue() {
-      return { queue: await taskQueue(store) };
+    async 'task.list'({ body }: HandlerInput<'task.list'>) {
+      return { 'task.list': await listTasks(store, body) };
     },
-    async list({ body }: HandlerInput<'list'>) {
-      return { list: await listTasks(store, body) };
+    async 'task.detail'({ body }: HandlerInput<'task.detail'>) {
+      return { 'task.detail': await taskDetail(store, body) };
     },
-    async detail({ body }: HandlerInput<'detail'>) {
-      return { detail: await taskDetail(store, body) };
+    async 'task.remove'({ body }: HandlerInput<'task.remove'>) {
+      return { 'task.remove': await removeTask(store, body) };
     },
-    async remove({ body }: HandlerInput<'remove'>) {
-      return { remove: await removeTask(store, body) };
+    async 'export.accounts'() {
+      return { 'export.accounts': await exportAccounts(store) };
+    },
+    async 'export.tasks'() {
+      return { 'export.tasks': await exportTasks(store) };
     },
   };
 }

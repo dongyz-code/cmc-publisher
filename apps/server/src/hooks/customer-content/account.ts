@@ -7,10 +7,10 @@ import {
   closeAccountBrowser,
   openAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
-import { runLoginCheck } from '@/hooks/customer-content/harness/run-task.js';
 import {
   isUniqueViolation,
   optionalText,
+  optionalTextOrNull,
   parseLimit,
   parseLoginStatus,
   requiredText,
@@ -31,6 +31,7 @@ export async function createAccount(store: TaskStore, body: AccountCreate | unde
   if (body?.headless != null && typeof body.headless !== 'boolean') {
     throw new ApiError('参数异常');
   }
+  const dailyQuota = parseDailyQuota(body?.daily_quota);
   const accountId = randomUUID();
   try {
     await store.createAccount({
@@ -38,7 +39,11 @@ export async function createAccount(store: TaskStore, body: AccountCreate | unde
       name,
       channel,
       brand,
+      login_name: optionalTextOrNull(body?.login_name),
+      password: optionalTextOrNull(body?.password),
+      login_url: optionalTextOrNull(body?.login_url),
       headless: body?.headless !== false,
+      daily_quota: dailyQuota ?? null,
       now,
     });
   } catch (error) {
@@ -46,6 +51,18 @@ export async function createAccount(store: TaskStore, body: AccountCreate | unde
     throw error;
   }
   return { account_id: accountId };
+}
+
+/** daily_quota 校验：undefined=不设（用渠道默认），null=用渠道默认，0=暂停，正数=上限。 */
+function parseDailyQuota(value: unknown): number | null | undefined {
+  if (value == null) {
+    // null 显式传了也算用渠道默认
+    return value === null ? null : undefined;
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new ApiError('daily_quota 必须是不小于 0 的整数');
+  }
+  return value;
 }
 
 export async function listAccounts(store: TaskStore, body: AccountList | undefined) {
@@ -75,14 +92,25 @@ export async function updateAccount(
 ) {
   const accountId = requiredText(body?.account_id);
   const name = optionalText(body?.name);
+  const login_name = 'login_name' in (body ?? {}) ? optionalTextOrNull(body?.login_name) : undefined;
+  const password = 'password' in (body ?? {}) ? optionalTextOrNull(body?.password) : undefined;
+  const login_url = 'login_url' in (body ?? {}) ? optionalTextOrNull(body?.login_url) : undefined;
   if (body?.headless != null && typeof body.headless !== 'boolean') {
     throw new ApiError('参数异常');
   }
-  if (!name && body?.headless == null) throw new ApiError('参数异常');
+  const hasChange = name || login_name !== undefined || password !== undefined
+    || login_url !== undefined || body?.headless != null
+    || body?.daily_quota !== undefined;
+  if (!hasChange) throw new ApiError('参数异常');
+  const dailyQuota = parseDailyQuota(body?.daily_quota);
   try {
     const updated = await store.updateAccount(accountId, {
       name,
+      ...(login_name !== undefined ? { login_name } : {}),
+      ...(password !== undefined ? { password } : {}),
+      ...(login_url !== undefined ? { login_url } : {}),
       headless: body?.headless,
+      ...(dailyQuota !== undefined ? { daily_quota: dailyQuota ?? null } : {}),
     });
     if (!updated) throw new ApiError('账号不存在');
   } catch (error) {
@@ -96,7 +124,7 @@ export async function removeAccount(store: TaskStore, body: AccountId | undefine
   const accountId = requiredText(body?.account_id);
   const info = await store.getAccount(accountId);
   if (!info) throw new ApiError('账号不存在');
-  if (await store.hasActiveTask(accountId)) throw new ApiError('账号仍有排队任务');
+  if (await store.hasRunningTask(accountId)) throw new ApiError('账号仍有正在执行的任务');
   const runtime = await store.getAccountRuntime(accountId);
   closeAccountBrowser(runtime?.browser_pid ?? null);
   await store.removeAccount(accountId);
@@ -130,25 +158,9 @@ export async function closeAccount(store: TaskStore, body: AccountId | undefined
   const accountId = requiredText(body?.account_id);
   const account = await store.getAccount(accountId);
   if (!account) throw new ApiError('账号不存在');
-  if (await store.hasActiveTask(accountId)) throw new ApiError('任务正在执行');
+  if (await store.hasRunningTask(accountId)) throw new ApiError('任务正在执行');
   const runtime = await store.getAccountRuntime(accountId);
   closeAccountBrowser(runtime?.browser_pid ?? null);
   await store.markBrowserClosed(accountId);
   return 'ok' as const;
-}
-
-export async function checkAccount(store: TaskStore, body: AccountId | undefined) {
-  const accountId = requiredText(body?.account_id);
-  const account = await store.getAccount(accountId);
-  if (!account) throw new ApiError('账号不存在');
-  const runtime = await store.getAccountRuntime(accountId);
-  if (!runtime?.endpoint || !browserAlive(runtime.browser_pid)) {
-    throw new ApiError('账号浏览器未打开');
-  }
-  const check = await runLoginCheck(account, runtime.endpoint);
-  await store.applyLoginCheck(accountId, check);
-  return {
-    login_status: check.login_status,
-    error_message: check.error_message,
-  };
 }

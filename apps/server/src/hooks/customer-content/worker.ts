@@ -1,59 +1,79 @@
 import { queueConcurrency } from '@/configs/static.js';
-import { runLoginCheck, runPublishTask } from '@/hooks/customer-content/harness/run-task.js';
+import { holdAfterResult, holdIfNotReady } from '@/hooks/channel-login/hold.js';
+import { runPublishTask } from '@/hooks/customer-content/harness/run-task.js';
 
-import type { LoginCheck, TaskResult, TaskStore } from '@/store/tasks.js';
+import type { LoginCheckResult, TaskResult, TaskStore } from '@/store/tasks.js';
 import type { PublishAccount, PublishTaskInfo } from '@repo/types';
-
-const LOGIN_REQUIRED = '需要重新登录';
 
 export type WorkerDeps = {
   concurrency?: number;
-  checkLogin?: (account: PublishAccount, endpoint: string) => Promise<LoginCheck>;
+  checkLogin?: (account: PublishAccount, endpoint: string) => Promise<LoginCheckResult>;
   runTask?: (task: PublishTaskInfo, endpoint: string) => Promise<TaskResult>;
 };
 
-function needsLogin(result: TaskResult) {
-  return result.status === 'failed' && Boolean(result.error_message?.includes(LOGIN_REQUIRED));
-}
-
 export async function runClaimedTask(store: TaskStore, taskId: string, deps: WorkerDeps = {}) {
-  const checkLogin = deps.checkLogin ?? runLoginCheck;
   const runTask = deps.runTask ?? runPublishTask;
   const task = await store.get(taskId);
   if (!task) return;
+
+  // 百家号暂停发布：直接 failed，不需要账号
+  if (task.channel === '百家号') {
+    await store.finish(task.task_id, {
+      status: 'failed',
+      url: null,
+      error_message: '百家号暂停发布',
+      remaining_quota: null,
+    });
+    return;
+  }
+
+  if (!task.account_id) {
+    await store.finish(task.task_id, {
+      status: 'failed',
+      url: null,
+      error_message: '没有可用账号',
+      remaining_quota: null,
+    });
+    return;
+  }
+
   const account = await store.getAccount(task.account_id);
   try {
     if (!account?.endpoint) {
-      await store.finish(task.task_id, {
-        status: 'failed',
-        url: null,
-        error_message: '账号浏览器未打开',
-      });
+      // 账号浏览器未开：任务回队，等账号重新上线
+      await store.requeueTask(task.task_id);
       return;
     }
-    if (account.login_status !== 'ready') {
-      const check = await checkLogin(account, account.endpoint);
-      await store.applyLoginCheck(account.account_id, check);
-      if (check.login_status !== 'ready') {
-        await store.blockForLogin(account.account_id, check.error_message ?? LOGIN_REQUIRED);
-        return;
-      }
+    if (await holdIfNotReady(store, task, account, account.endpoint, deps.checkLogin)) return;
+
+    // 发布前扣减预估配额
+    if (account.quota_remaining !== null) {
+      const newRemaining = Math.max(0, account.quota_remaining - 1);
+      await store.syncQuotaRemaining(account.account_id, newRemaining);
     }
+
     const result = await runTask(task, account.endpoint);
-    if (needsLogin(result)) {
-      await store.applyLoginCheck(account.account_id, {
-        login_status: 'login_required',
-        error_message: result.error_message,
-      });
-      await store.blockForLogin(account.account_id, result.error_message ?? LOGIN_REQUIRED);
+
+    // 用 Harness 观测值矫正预估配额
+    if (result.remaining_quota !== null) {
+      await store.syncQuotaRemaining(account.account_id, result.remaining_quota);
+    }
+
+    // 编辑器报额度用完时标记当天不再分配该账号
+    if (result.status === 'failed' && result.error_message?.includes('额度')) {
+      await store.markQuotaBlocked(account.account_id);
+      await store.requeueTask(task.task_id);
       return;
     }
+
+    if (await holdAfterResult(store, task, account.account_id, result)) return;
     await store.finish(task.task_id, result);
   } catch (error) {
     await store.finish(task.task_id, {
       status: 'failed',
       url: null,
       error_message: error instanceof Error ? error.message : '发布执行失败',
+      remaining_quota: null,
     });
   }
 }

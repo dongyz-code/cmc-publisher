@@ -16,12 +16,14 @@ const login = `1. 看当前附着浏览器是不是这个账号已登录的站�
 
 export const site: ChannelPrompt = {
   channel: '自有站',
+  loginUrl: '',
   publish,
   login,
 };
 
 export const kepu: ChannelPrompt = {
   channel: '科普站',
+  loginUrl: '',
   publish,
   login,
 };

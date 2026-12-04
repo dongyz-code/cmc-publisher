@@ -15,6 +15,7 @@
     "dsh": "bash scripts/dsh.sh"
   },
   "dependencies": {
+    "@fastify/multipart": "^10.1.9",
     "@m170/sql": "^3.0.0",
     "@m170/utils": "^3.0.6",
     "@repo/configs": "workspace:^",

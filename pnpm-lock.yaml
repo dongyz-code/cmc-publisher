@@ -199,6 +199,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@fastify/multipart':
+        specifier: ^10.1.9
+        version: 10.1.9
       '@m170/sql':
         specifier: ^3.0.0
         version: 3.0.0(axios@1.21.1(debug@4.4.3))
