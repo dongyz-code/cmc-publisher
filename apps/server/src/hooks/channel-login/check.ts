@@ -1,102 +1,107 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-
+import { DIRS } from '@/configs/dirs.js';
 import { ApiError } from '@/configs/error.js';
-import { resultsDir, tasksDir } from '@/configs/dirs.js';
-import { browserAlive } from '@/hooks/customer-content/harness/browser-account.js';
-import { spawnHarness } from '@/hooks/customer-content/harness/run-task.js';
+import { withLoginLock } from '@/hooks/channel-login/activity.js';
+import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
+import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
+import {
+  allocateDebugPort,
+  browserAlive,
+  openAccountBrowser,
+} from '@/hooks/customer-content/harness/browser-account.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
 
-import type { LoginCheckResult } from '@/store/tasks.js';
-import type { TaskStore } from '@/store/tasks.js';
+import type { LoginHarnessRequest } from '@/hooks/customer-content/harness/run-task.js';
+import type { LoginCheckResult, TaskStore } from '@/store/tasks.js';
 import type { PublishAccount } from '@repo/types';
 
-function loginFile(accountId: string) {
-  return join(tasksDir, `login-${accountId}.md`);
+function qrImagePath(accountId: string) {
+  return join(DIRS.TEMP, `qr-${accountId}.png`);
 }
 
-function loginResultFile(accountId: string) {
-  return join(resultsDir, `login-${accountId}.json`);
-}
-
-export function parseLoginText(raw: string): LoginCheckResult {
-  const data = JSON.parse(raw) as {
-    login_status?: unknown;
-    error_message?: unknown;
-  };
-  if (data.login_status !== 'ready' && data.login_status !== 'login_required') {
-    throw new Error('登录态无效');
+export function qrImageBase64(accountId: string): string | null {
+  try {
+    return readFileSync(qrImagePath(accountId)).toString('base64');
+  } catch {
+    return null;
   }
+}
+
+function validLoginUrl(value: string) {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new ApiError('登录地址必须是 HTTP(S) 地址'); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new ApiError('登录地址必须是 HTTP(S) 地址');
+  }
+  return url;
+}
+
+export function checkLoginRequest(account: PublishAccount): LoginHarnessRequest {
+  const channel = getChannelPrompt(account.channel);
+  const loginUrl = account.login_url || channel.loginUrl;
+  if (!loginUrl) throw new ApiError('请先在账号设置中配置登录地址');
+  validLoginUrl(loginUrl);
   return {
-    login_status: data.login_status,
-    login_block: null,
-    error_message:
-      typeof data.error_message === 'string' && data.error_message
-        ? data.error_message
-        : null,
+    action: 'check',
+    account_id: account.account_id,
+    account_name: account.name,
+    channel: account.channel,
+    login_url: loginUrl,
+    auth_hosts: channel.authHosts ?? [],
+    expected_identity: account.login_identity,
+    login_steps: channel.loginSteps,
+    login_check: channel.loginCheck,
   };
 }
 
-function writeLoginFile(account: PublishAccount) {
-  mkdirSync(tasksDir, { recursive: true });
-  const channel = getChannelPrompt(account.channel);
-  writeFileSync(
-    loginFile(account.account_id),
-    `# 登录检查 ${account.account_id}
-
-- 渠道：${account.channel}
-- 品牌：${account.brand}
-- 账号：${account.name}
-- 只看当前已经附着的浏览器，不要登录，不要输入密码或验证码，不要切换账号，不要发布。
-- 看到登录页、二维码或短信验证，就是未登录。
-- 看到这个账号已登录的后台，才是已登录。
-${channel.login}
-
-把结果写到 results/login-${account.account_id}.json，不要写到别的路径。JSON 只有这两个字段：
-
-{"login_status":"ready","error_message":""}
-
-login_status 只能是 ready 或 login_required。未登录时 error_message 写「需要重新登录」。不要写入 Cookie、验证码或密码。
-`,
-    'utf8',
-  );
+/** Login state is determined by Harness AI from the attached account tab. */
+export async function runLoginCheck(
+  account: PublishAccount,
+  endpoint: string,
+): Promise<LoginCheckResult> {
+  const response = await runLoginHarness(endpoint, checkLoginRequest(account));
+  return interpretLoginHarnessResult(response, account.login_identity);
 }
 
-/** 发布前确认登录态。看不清就当作未登录，不能接着发。 */
-export function runLoginCheck(account: PublishAccount, endpoint: string): Promise<LoginCheckResult> {
-  writeLoginFile(account);
-  mkdirSync(resultsDir, { recursive: true });
-  const id = `login-${account.account_id}`;
-  const prompt = `读取 tasks/${id}.md，在当前已经附着的账号浏览器里只检查登录态，并把结果 JSON 写到 results/${id}.json。`;
-
-  return spawnHarness(id, endpoint, prompt).then(({ code, detail }) => {
-    try {
-      return parseLoginText(readFileSync(loginResultFile(account.account_id), 'utf8'));
-    } catch {
-      return {
-        login_status: 'login_required' as const,
-        login_block: null,
-        error_message: detail || `Harness 退出码 ${code ?? 'unknown'}，没有确认登录态`,
-      };
-    }
-  });
-}
-
-/** 附着到该账号浏览器看一次。不输入密码，不发布。 */
-export async function checkAccount(store: TaskStore, body: { account_id?: string } | undefined) {
+export async function checkAccount(
+  store: TaskStore,
+  body: { account_id?: string } | undefined,
+) {
   const accountId = requiredText(body?.account_id);
   const account = await store.getAccount(accountId);
   if (!account) throw new ApiError('账号不存在');
-  const runtime = await store.getAccountRuntime(accountId);
-  if (!runtime?.endpoint || !browserAlive(runtime.browser_pid)) {
-    throw new ApiError('账号浏览器未打开');
-  }
-  const check = await runLoginCheck(account, runtime.endpoint);
-  await store.applyLoginCheck(accountId, check);
-  return {
-    login_status: check.login_status,
-    login_block: check.login_block,
-    error_message: check.error_message,
-  };
+  return withLoginLock(accountId, async () => {
+    if (await store.hasRunningTask(accountId))
+      throw new ApiError('账号正在发布，请稍后检查');
+    if (await store.hasActiveLoginSession(accountId))
+      throw new ApiError('账号正在登录会话中，请先完成或取消登录');
+    const request = checkLoginRequest(account);
+    await store.markLoginPending(accountId);
+    const runtime = await store.getAccountRuntime(accountId);
+    let endpoint = runtime?.endpoint;
+    if (!endpoint || !browserAlive(runtime?.browser_pid ?? null)) {
+      const opened = await openAccountBrowser({
+        accountId,
+        debugPort: runtime?.debug_port ?? await allocateDebugPort(await store.usedDebugPorts()),
+      });
+      await store.markBrowserOpen(accountId, opened);
+      endpoint = opened.endpoint;
+    }
+    const result = await runLoginHarness(endpoint, request);
+    const check = interpretLoginHarnessResult(result, account.login_identity) satisfies LoginCheckResult;
+    await store.applyLoginCheck(accountId, check);
+    mkdirSync(DIRS.TEMP, { recursive: true });
+    if (result.qr_image) {
+      writeFileSync(qrImagePath(accountId), Buffer.from(result.qr_image, 'base64'));
+    } else {
+      rmSync(qrImagePath(accountId), { force: true });
+    }
+    return {
+      ...check,
+      qr_image: result.qr_image,
+      login_instructions: request.login_steps,
+    };
+  });
 }

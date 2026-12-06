@@ -26,5 +26,37 @@ install_profile() {
 install_profile publisher web
 install_profile publisher-run headless
 
+echo "安装 publisher-run 登录结果适配器（凭证输入使用官方 Playwright MCP secrets）"
+"$DSH" plugin --profile publisher-run add \
+  @playwright/mcp@0.0.80 \
+  "file:$ROOT/harness-plugins/dsh-playwright-secrets"
+
+echo "校验 publisher-run 的登录依赖"
+node --input-type=module - "$DSH_HOME/profiles/publisher-run" "$ROOT/package.json" <<'NODE'
+import { accessSync, constants } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+
+const require = createRequire(join(process.argv[2], 'package.json'));
+// Harness supplies host peer dependencies through its runtime resolver.
+const serverRequire = createRequire(process.argv[3]);
+const installAnchor = serverRequire.resolve('@deepseek-ai/dsh/package.json');
+const hostRequire = createRequire(installAnchor);
+const { Context } = await import(hostRequire.resolve('@deepseek-ai/cordis'));
+const { createRuntimeResolution, loadProfileDirectory, PluginPackages } =
+  await import(hostRequire.resolve('@deepseek-ai/dsh-app-boot'));
+const profile = loadProfileDirectory('dsh', process.argv[2], installAnchor);
+const resolution = await createRuntimeResolution({ installAnchor, profile });
+const ctx = new Context();
+try {
+  await ctx.plugin(PluginPackages, { resolution });
+  await import(require.resolve('@repo/dsh-playwright-secrets'));
+} finally {
+  await ctx.fiber.dispose();
+}
+const manifest = require.resolve('@playwright/mcp/package.json');
+accessSync(join(dirname(manifest), 'cli.js'), constants.R_OK);
+NODE
+
 echo "profile 已就绪: $DSH_HOME/profiles/publisher"
 echo "执行 profile 已就绪: $DSH_HOME/profiles/publisher-run"

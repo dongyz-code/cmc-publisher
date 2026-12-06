@@ -109,13 +109,13 @@ CMC-AI                              发布机 127.0.0.1:3090
 - 渠道、品牌和这篇稿一致
 - `login_status = ready`
 - 这个号没有另一篇 `running`
-- 本服务今天记到的成功篇数还没到这个渠道的每日上限（按北京时间自然日，以任务实际完成时刻计）
+- 这个号的 `quota_remaining` 大于 0（或尚未观测为 null，乐观放行），且今天没有被 `quota_blocked_at` 拦截
 
 选中后写上 `account_id`，状态改为 `running`，按账号那一节找回浏览器，再探一次登录。探完不是 `ready`：清掉这次的 `account_id`，稿回到 `pending`，这个号改为 `login_required`。接着由账号那条路登录，发布不去填密码。
 
-编辑器上显示还能发 0 篇：这篇回到 `pending`，这个号今天不再进入候选。页面上的剩余篇数盖过本服务按成功记录做的计数。总表不参与选号。
+配额通过四个字段管理：`daily_quota`（账号覆盖值，null=用渠道默认，0=暂停账号）、`quota_remaining`（预估剩余配额，从 Harness 观测值矫正）、`quota_day`（配额所属日期，北京时间 YYYY-MM-DD）、`quota_blocked_at`（编辑器报额度用完的时刻，当天不再进入候选）。
 
-每日上限按号、按自然日（北京时间 00:00），用本服务当天的 `success` 来挡。页面剩余篇数仍然是最后一道，以编辑器上显示的值为准，本服务的计数只是前置挡。
+发布前乐观扣减：若 `quota_remaining` 不为 null，提前减 1（最低到 0）。发布后以 Harness 观测到的编辑器剩余篇数矫正：若结果带回 `remaining_quota`，直接覆盖 `quota_remaining`。编辑器报额度用完（`error_message` 含「额度」字样）时，记录 `quota_blocked_at` 时刻戳，任务放回 `pending`；该账号当天不再进入候选，第二天北京时间 00:00 后重置。
 
 同一号同时只有一篇 `running`。不同的号可以同时发，并发数是 `PUBLISHER_QUEUE_CONCURRENCY`，默认 1。
 
@@ -189,7 +189,7 @@ PostgreSQL，库 `cmc_publisher`。表名带 `prefixMap.db` 前缀。非生产�
 
 **publish_account**，唯一键 `(channel, brand, name)`。
 
-列：`account_id`、`name`、`channel`、`brand`、`login_name`、`password`、`headless`、`browser_status`、`login_status`、`login_block`、`login_checked_at`、`endpoint`、`debug_port`、`browser_pid`、`create_timestamp`、`last_update_timestamp`。
+列：`account_id`、`name`、`channel`、`brand`、`login_name`、`password`、`login_url`、`headless`、`browser_status`、`login_status`、`login_block`、`login_checked_at`、`quota_blocked_at`、`daily_quota`、`quota_remaining`、`quota_day`、`endpoint`、`debug_port`、`browser_pid`、`create_timestamp`、`last_update_timestamp`。
 
 **publish_task**。
 
@@ -630,5 +630,5 @@ ALTER TABLE file_upload_distribute ADD COLUMN task_id uuid;
 - ✅ **account.login / account.submit-code**：已完成。`channel-login/login.ts` 实现代填和探活
 - ✅ **login_block 和 qr_image**：已完成。表已加列，`export.accounts` 返回 Base64 PNG
 - ✅ **action 命名统一**：已完成。路由已改为 `task.*` 和 `account.*` 命名
-- ✅ **每日额度计数**：已完成。`claimNext` 按北京时间自然日计数，各渠道上限已配置
+- ✅ **每日额度计数**：已完成。每个号持有 `quota_remaining`、`quota_day`（YYYY-MM-DD 北京时间）和 `quota_blocked_at`（编辑器报额度用完后当天拦截）。发布前乐观扣减 1，发布后用 Harness 读到的编辑器剩余篇数矫正。渠道每日默认值：搜狐 5、今日头条 20、抖音 10；每个号可通过 `daily_quota` 覆盖（null=用渠道默认，0=暂停账号）
 - ✅ **民福康不入队**：已完成。`validateEnqueue` 白名单校验，民福康不在列表中

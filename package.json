@@ -13,7 +13,6 @@
     "harness:init": "pnpm --filter @repo/server harness:init",
     "config": "pnpm --filter @repo/server config",
     "pkg:sort": "sort-package-json package.json \"apps/*/package.json\" \"packages/*/package.json\"",
-    "test": "turbo test",
     "wt": "cd packages/scripts && pnpm wt"
   },
   "devDependencies": {

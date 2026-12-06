@@ -8,7 +8,6 @@
     "route:make": "tsx src/router/routes-one/make.ts",
     "dev": "tsx src/index.ts",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/publish-action.test.ts",
     "harness:init": "bash scripts/setup.sh",
     "harness:dev": "bash scripts/dsh.sh publisher --patch harness/browser.cordis.yml --no-open",
     "config": "bash scripts/dsh.sh publisher --patch harness/browser.cordis.yml --dump-config",

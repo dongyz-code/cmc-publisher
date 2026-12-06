@@ -20,6 +20,16 @@ export type PgConf = {
 
 /** 系统配置。服务启动读这份，不从环境变量拿数据库地址。 */
 export type CONF = {
+  /** 与 CMC-AI 保持相同的 AI 配置结构。 */
+  AI?: {
+    deepseek?: {
+      apiKey: string;
+      /** 支持 OpenAI 兼容代理和 Anthropic Messages 接口。 */
+      baseUrl?: string;
+      model?: string;
+      protocol?: 'openai' | 'anthropic';
+    };
+  };
   redis: {
     host: string;
     port: number;

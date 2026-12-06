@@ -11,6 +11,7 @@ import { DIRS } from './configs/dirs.js';
 import { registerRoutes } from './router/register/index.js';
 import type { TaskStore } from './store/tasks.js';
 import { startWorker } from './hooks/customer-content/worker.js';
+import { startLoginSessionWorker } from './hooks/channel-login/session.js';
 
 export function buildApp(options: { store: TaskStore; runner?: boolean }) {
   mkdirSync(DIRS.STATIC, { recursive: true });
@@ -53,9 +54,11 @@ export function buildApp(options: { store: TaskStore; runner?: boolean }) {
 
   registerRoutes(app, options.store);
 
-  const stop = options.runner ? startWorker(options.store) : () => {};
+  const stopWorker = options.runner ? startWorker(options.store) : () => {};
+  const stopLoginSessions = startLoginSessionWorker(options.store);
   app.addHook('onClose', async () => {
-    stop();
+    stopWorker();
+    stopLoginSessions();
     await options.store.close();
   });
 

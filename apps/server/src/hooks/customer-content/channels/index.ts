@@ -7,7 +7,15 @@ import { wechat } from './wechat.js';
 
 import type { ChannelPrompt } from './type.js';
 
-const channels: ChannelPrompt[] = [sohu, toutiao, douyin, baijiahao, wechat, site, kepu];
+const channels: ChannelPrompt[] = [
+  sohu,
+  toutiao,
+  douyin,
+  baijiahao,
+  wechat,
+  site,
+  kepu,
+];
 
 const byName = new Map(channels.map((item) => [item.channel, item]));
 
@@ -15,9 +23,13 @@ export function getChannelPrompt(channel: string): ChannelPrompt {
   return (
     byName.get(channel) ?? {
       channel,
+      publishMode: 'disabled',
+      disabledReason: '没有这个渠道的发布规则',
       loginUrl: '',
-      publish: `- 没有这个渠道的发布规则。不要打开发布页，不要保存草稿。status 写 failed，error_message 写「没有这个渠道的发布规则」。`,
-      login: `- 没有这个渠道的登录判断。看到登录页、二维码或短信验证就是未登录。`,
+      loginSteps:
+        '未配置该渠道的登录步骤。不要操作浏览器；检查时只能返回 login_required 并说明流程未配置。',
+      publish: `该渠道未配置发布规则。不要打开发布页、保存草稿或发布；按统一结果协议报告「没有这个渠道的发布规则」。`,
+      loginCheck: `没有这个渠道的登录判断。不得返回 ready。`,
     }
   );
 }

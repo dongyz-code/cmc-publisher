@@ -2,6 +2,12 @@ import { ApiError } from '@/configs/error.js';
 import { checkAccount } from '@/hooks/channel-login/check.js';
 import { loginAccount, submitCode } from '@/hooks/channel-login/login.js';
 import {
+  cancelLoginSession,
+  getLoginSessionStatus,
+  respondLoginSession,
+  startLoginSession,
+} from '@/hooks/channel-login/session.js';
+import {
   accountDetail,
   closeAccount,
   createAccount,
@@ -61,6 +67,18 @@ function createHandler(store: TaskStore) {
     },
     async 'account.login'({ body }: HandlerInput<'account.login'>) {
       return { 'account.login': await loginAccount(store, body) };
+    },
+    async 'account.login.start'({ body }: HandlerInput<'account.login.start'>) {
+      return { 'account.login.start': await startLoginSession(store, body) };
+    },
+    async 'account.login.status'({ body }: HandlerInput<'account.login.status'>) {
+      return { 'account.login.status': await getLoginSessionStatus(store, body) };
+    },
+    async 'account.login.respond'({ body }: HandlerInput<'account.login.respond'>) {
+      return { 'account.login.respond': await respondLoginSession(store, body) };
+    },
+    async 'account.login.cancel'({ body }: HandlerInput<'account.login.cancel'>) {
+      return { 'account.login.cancel': await cancelLoginSession(store, body) };
     },
     async 'account.submit-code'({ body }: HandlerInput<'account.submit-code'>) {
       return { 'account.submit-code': await submitCode(store, body) };

@@ -4,6 +4,12 @@
  */
 export type PublishTaskStatus = 'pending' | 'running' | 'success' | 'failed';
 
+/** Harness result state; stored task lifecycle uses the same success/failed values. */
+export type PublishResultStatus = Extract<
+  PublishTaskStatus,
+  'success' | 'failed'
+>;
+
 export type BrowserStatus = 'closed' | 'open';
 
 /** unknown 还没探过。ready 可以发。login_required 要等人重新登录，不能发。 */
@@ -12,20 +18,62 @@ export type LoginStatus = 'unknown' | 'ready' | 'login_required';
 /** 登录停在哪个环节。 */
 export type LoginBlock = 'password' | 'sms' | 'qr' | 'captcha';
 
+export type LoginStage =
+  | 'preparing'
+  | 'requesting_code'
+  | 'request_phone'
+  | 'request_password'
+  | 'request_code'
+  | 'waiting_qr_scan'
+  | 'waiting_phone_confirm'
+  | 'select_account'
+  | 'checking_identity'
+  | 'unsupported_challenge'
+  | 'account_setup_required'
+  | 'ready'
+  | 'failed'
+  | 'expired'
+  | 'cancelled';
+
+export type LoginRequiredAction =
+  | 'none'
+  | 'provide_password'
+  | 'provide_phone'
+  | 'provide_code'
+  | 'scan_qr'
+  | 'confirm_on_phone'
+  | 'select_account'
+  | 'unsupported_challenge';
+
+export type LoginSessionSnapshot = {
+  account_id: string;
+  session_id: string;
+  status: 'active' | 'ready' | 'failed' | 'cancelled' | 'expired';
+  stage: LoginStage;
+  version: number;
+  required_action: LoginRequiredAction;
+  pending_request_id: string | null;
+  message: string;
+  scan_app: string | null;
+  qr_image: string | null;
+  qr_version: number;
+  qr_created_at: string | null;
+  account_identity: string | null;
+  account_options: string[];
+  expires_at: string;
+};
+
 export type PublishAccount = {
   account_id: string;
   name: string;
   channel: string;
-  brand: string;
-  /** 登录页地址。平台渠道有默认值，自有站由调用方提供。 */
+  /** Optional custom login URL for self-hosted channels. */
   login_url: string | null;
-  headless: boolean;
-  browser_status: BrowserStatus;
+  /** 登录成功后从平台页面自动识别并绑定。 */
+  login_identity: string | null;
   login_status: LoginStatus;
   login_block: LoginBlock | null;
   login_checked_at: string | null;
-  endpoint: string | null;
-  debug_port: number | null;
   /** 每日发布上限（账号覆盖值）。null=用渠道默认，0=暂停该账号。 */
   daily_quota: number | null;
   /** 预估剩余配额（从 Harness 观测值矫正）。null=尚未观测。 */
@@ -70,13 +118,13 @@ export type PublishTaskListItem = Omit<
   'content_html' | 'content_text'
 >;
 
-/** export.accounts 的一行。不含密码、验证码、Cookie、端口和进程号。 */
+/** export.accounts 的一行。不含凭证、Cookie、端口、进程号或浏览器状态。 */
 export type ExportAccount = {
   account_id: string;
   name: string;
   channel: string;
-  brand: string;
-  browser_status: BrowserStatus;
+  /** Automatically detected after a successful platform identity check. */
+  login_identity: string | null;
   login_status: LoginStatus;
   login_block: LoginBlock | null;
   login_checked_at: string | null;
@@ -125,13 +173,11 @@ export type PublishAction = {
     req: {
       name: string;
       channel: string;
-      brand: string;
       /** 代填登录用。 */
       login_name?: string;
       password?: string;
       /** 自有站等渠道的登录页地址。 */
       login_url?: string;
-      headless?: boolean;
       /** 每日发布上限（账号覆盖值）。不传=用渠道默认。 */
       daily_quota?: number | null;
     };
@@ -141,7 +187,6 @@ export type PublishAction = {
     req: {
       form?: {
         channel?: string;
-        brand?: string;
         name?: string;
         login_status?: LoginStatus | '';
       };
@@ -163,7 +208,6 @@ export type PublishAction = {
       login_name?: string;
       password?: string;
       login_url?: string;
-      headless?: boolean;
       /** 每日发布上限（账号覆盖值）。不传=保持现有值，null=改为用渠道默认，0=暂停账号。 */
       daily_quota?: number | null;
     };
@@ -181,7 +225,7 @@ export type PublishAction = {
     req: { account_id: string };
     resp: 'ok';
   };
-  /** 代填账号密码。停住时写 login_block，二维码截图存 static/temp。 */
+  /** 打开人工登录窗口，不填写账号、密码或验证码。 */
   'account.login': {
     req: { account_id: string };
     resp: {
@@ -190,9 +234,33 @@ export type PublishAction = {
       error_message: string | null;
       /** login_block = qr 时给出 Base64 PNG。 */
       qr_image: string | null;
+      login_instructions: string;
     };
   };
-  /** 调用方把收到的短信码或邮箱码交来，本服务填进浏览器后探活。 */
+  'account.login.start': {
+    req: { account_id: string };
+    resp: LoginSessionSnapshot;
+  };
+  'account.login.status': {
+    req: { account_id: string; session_id: string };
+    resp: LoginSessionSnapshot;
+  };
+  'account.login.respond': {
+    req: {
+      account_id: string;
+      session_id: string;
+      pending_request_id: string;
+      version: number;
+      value: string;
+      login_name?: string;
+    };
+    resp: LoginSessionSnapshot;
+  };
+  'account.login.cancel': {
+    req: { account_id: string; session_id: string; version: number };
+    resp: LoginSessionSnapshot;
+  };
+  /** 兼容旧客户端；返回请在发布机浏览器中填写的提示，不代填验证码。 */
   'account.submit-code': {
     req: { account_id: string; code: string };
     resp: {
@@ -208,6 +276,8 @@ export type PublishAction = {
       login_status: Exclude<LoginStatus, 'unknown'>;
       login_block: LoginBlock | null;
       error_message: string | null;
+      qr_image: string | null;
+      login_instructions: string;
     };
   };
   'task.enqueue': {

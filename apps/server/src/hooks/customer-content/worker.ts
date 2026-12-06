@@ -1,27 +1,41 @@
 import { queueConcurrency } from '@/configs/static.js';
 import { holdAfterResult, holdIfNotReady } from '@/hooks/channel-login/hold.js';
+import {
+  allocateDebugPort,
+  browserAlive,
+  openAccountBrowser,
+} from '@/hooks/customer-content/harness/browser-account.js';
+import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import { runPublishTask } from '@/hooks/customer-content/harness/run-task.js';
 
-import type { LoginCheckResult, TaskResult, TaskStore } from '@/store/tasks.js';
 import type { PublishAccount, PublishTaskInfo } from '@repo/types';
+import type { LoginCheckResult, TaskResult, TaskStore } from '@/store/tasks.js';
 
 export type WorkerDeps = {
   concurrency?: number;
-  checkLogin?: (account: PublishAccount, endpoint: string) => Promise<LoginCheckResult>;
+  checkLogin?: (
+    account: PublishAccount,
+    endpoint: string,
+  ) => Promise<LoginCheckResult>;
   runTask?: (task: PublishTaskInfo, endpoint: string) => Promise<TaskResult>;
 };
 
-export async function runClaimedTask(store: TaskStore, taskId: string, deps: WorkerDeps = {}) {
+export async function runClaimedTask(
+  store: TaskStore,
+  taskId: string,
+  deps: WorkerDeps = {},
+) {
   const runTask = deps.runTask ?? runPublishTask;
   const task = await store.get(taskId);
   if (!task) return;
 
-  // 百家号暂停发布：直接 failed，不需要账号
-  if (task.channel === '百家号') {
+  // Disabled channels stop before account or browser work.
+  const channelRules = getChannelPrompt(task.channel);
+  if (channelRules.publishMode === 'disabled') {
     await store.finish(task.task_id, {
       status: 'failed',
       url: null,
-      error_message: '百家号暂停发布',
+      error_message: channelRules.disabledReason ?? '渠道发布已停用',
       remaining_quota: null,
     });
     return;
@@ -39,12 +53,29 @@ export async function runClaimedTask(store: TaskStore, taskId: string, deps: Wor
 
   const account = await store.getAccount(task.account_id);
   try {
-    if (!account?.endpoint) {
-      // 账号浏览器未开：任务回队，等账号重新上线
-      await store.requeueTask(task.task_id);
-      return;
+    if (!account) throw new Error('发布账号不存在');
+    const runtime = await store.getAccountRuntime(account.account_id);
+    let endpoint = runtime?.endpoint;
+    if (!endpoint || !browserAlive(runtime?.browser_pid ?? null)) {
+      const opened = await openAccountBrowser({
+        accountId: account.account_id,
+        debugPort:
+          runtime?.debug_port ??
+          (await allocateDebugPort(await store.usedDebugPorts())),
+      });
+      await store.markBrowserOpen(account.account_id, opened);
+      endpoint = opened.endpoint;
     }
-    if (await holdIfNotReady(store, task, account, account.endpoint, deps.checkLogin)) return;
+    if (
+      await holdIfNotReady(
+        store,
+        task,
+        account,
+        endpoint,
+        deps.checkLogin,
+      )
+    )
+      return;
 
     // 发布前扣减预估配额
     if (account.quota_remaining !== null) {
@@ -52,11 +83,14 @@ export async function runClaimedTask(store: TaskStore, taskId: string, deps: Wor
       await store.syncQuotaRemaining(account.account_id, newRemaining);
     }
 
-    const result = await runTask(task, account.endpoint);
+    const result = await runTask(task, endpoint);
 
     // 用 Harness 观测值矫正预估配额
     if (result.remaining_quota !== null) {
-      await store.syncQuotaRemaining(account.account_id, result.remaining_quota);
+      await store.syncQuotaRemaining(
+        account.account_id,
+        result.remaining_quota,
+      );
     }
 
     // 编辑器报额度用完时标记当天不再分配该账号

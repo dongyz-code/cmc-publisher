@@ -1,4 +1,4 @@
-import { pgsqlHelper, PostgreSql } from '@m170/sql';
+import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
 import { prefixMap } from '@/configs/utils.js';
 
@@ -9,6 +9,7 @@ import type {
   LoginBlock,
   LoginStatus,
   PublishAccount,
+  PublishResultStatus,
   PublishTaskInfo,
   PublishTaskListItem,
   PublishTaskStatus,
@@ -17,10 +18,12 @@ import type {
 const publishModels = {
   publish_account: models.publish_account,
   publish_task: models.publish_task,
+  publish_login_session: models.publish_login_session,
 };
 
 const ACCOUNT = `${prefixMap.db}publish_account`;
 const TASK = `${prefixMap.db}publish_task`;
+const LOGIN_SESSION = `${prefixMap.db}publish_login_session`;
 
 /** 各渠道每天每号的发布上限。null 表示不限，0 表示暂停（百家号）。 */
 export const CHANNEL_DAILY_LIMIT: Record<string, number | null> = {
@@ -40,7 +43,11 @@ export const ALLOWED_CHANNELS = new Set(Object.keys(CHANNEL_DAILY_LIMIT));
 export function beijingDayStart(now = new Date()): Date {
   const utc8ms = now.getTime() + 8 * 3_600_000;
   const d = new Date(utc8ms);
-  const startUtc8 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const startUtc8 = Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate(),
+  );
   return new Date(startUtc8 - 8 * 3_600_000);
 }
 
@@ -55,11 +62,10 @@ export type CreateAccountInput = {
   account_id: string;
   name: string;
   channel: string;
-  brand: string;
+  brand?: string;
   login_name: string | null;
   password: string | null;
   login_url: string | null;
-  headless: boolean;
   daily_quota: number | null;
   now: Date;
 };
@@ -92,7 +98,6 @@ export type ListTaskQuery = {
 
 export type ListAccountQuery = {
   channel?: string;
-  brand?: string;
   name?: string;
   login_status?: LoginStatus;
   current: number;
@@ -100,7 +105,7 @@ export type ListAccountQuery = {
 };
 
 export type TaskResult = {
-  status: 'success' | 'failed';
+  status: PublishResultStatus;
   url: string | null;
   error_message: string | null;
   /** Harness 从平台编辑器读到的发布后剩余篇数，null=未观测。 */
@@ -111,7 +116,41 @@ export type LoginCheckResult = {
   login_status: 'ready' | 'login_required';
   login_block: LoginBlock | null;
   error_message: string | null;
+  account_identity?: string | null;
 };
+
+export type LoginSessionRecord = {
+  account_id: string;
+  session_id: string;
+  status: 'active' | 'ready' | 'failed' | 'cancelled' | 'expired';
+  stage: string;
+  version: number;
+  pending_request_id: string | null;
+  message: string;
+  account_identity: string | null;
+  scan_app: string | null;
+  qr_version: number;
+  qr_created_at: Date | string | null;
+  expires_at: Date | string;
+  create_timestamp: Date | string;
+  last_update_timestamp: Date | string;
+};
+
+export type LoginSessionWrite = Pick<
+  LoginSessionRecord,
+  | 'account_id'
+  | 'session_id'
+  | 'status'
+  | 'stage'
+  | 'version'
+  | 'pending_request_id'
+  | 'message'
+  | 'account_identity'
+  | 'scan_app'
+  | 'qr_version'
+  | 'qr_created_at'
+  | 'expires_at'
+>;
 
 type AccountRow = {
   account_id: string;
@@ -119,6 +158,7 @@ type AccountRow = {
   channel: string;
   brand: string;
   login_url: string | null;
+  login_identity: string | null;
   headless: boolean;
   browser_status: 'closed' | 'open';
   login_status: LoginStatus;
@@ -160,7 +200,9 @@ type TaskRow = {
 
 function toIso(value: Date | string | null | undefined) {
   if (value == null) return null;
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+  return value instanceof Date
+    ? value.toISOString()
+    : new Date(value).toISOString();
 }
 
 function parseTags(raw: string | null): string[] | null {
@@ -178,15 +220,11 @@ function toAccount(row: AccountRow): PublishAccount {
     account_id: row.account_id,
     name: row.name,
     channel: row.channel,
-    brand: row.brand,
     login_url: row.login_url,
-    headless: row.headless,
-    browser_status: row.browser_status,
+    login_identity: row.login_identity ?? null,
     login_status: row.login_status ?? 'unknown',
     login_block: row.login_block ?? null,
     login_checked_at: toIso(row.login_checked_at),
-    endpoint: row.endpoint,
-    debug_port: row.debug_port,
     daily_quota: row.daily_quota ?? null,
     quota_remaining: row.quota_remaining ?? null,
     quota_day: row.quota_day ?? null,
@@ -229,7 +267,10 @@ function likePattern(value: string) {
   return `%${value.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 }
 
-type Query = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>;
+type Query = <T = Record<string, unknown>>(
+  sql: string,
+  params?: unknown[],
+) => Promise<T[]>;
 
 export async function openTaskStore(config: PoolConfigCustom) {
   const schema = config.path || 'public';
@@ -245,13 +286,18 @@ export async function openTaskStore(config: PoolConfigCustom) {
     pgsql: db,
     slient: true,
   });
-  await helper.tableInit({ list: ['publish_account', 'publish_task'] });
+  await helper.tableInit({
+    list: ['publish_account', 'publish_task', 'publish_login_session'],
+  });
   await runMigrations(db);
   return new TaskStore(db, schema);
 }
 
-/** 补全旧表里不存在的约束变更。tableInit 只 ADD COLUMN，不改约束。 */
+/** 补全旧表里不存在的列。 */
 async function runMigrations(db: PostgreSql) {
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_identity VARCHAR(255)`,
+  );
   // account_id / account_name 在旧表是 NOT NULL，新流程允许为空
   await db.query(
     `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_name TEXT`,
@@ -278,43 +324,47 @@ async function runMigrations(db: PostgreSql) {
     `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_day TEXT`,
   );
 
-  await db.query(
-    `ALTER TABLE ${TASK} ALTER COLUMN account_id DROP NOT NULL`,
-  ).catch(() => {});
-  await db.query(
-    `ALTER TABLE ${TASK} ALTER COLUMN account_name DROP NOT NULL`,
-  ).catch(() => {});
+  await db
+    .query(`ALTER TABLE ${TASK} ALTER COLUMN account_id DROP NOT NULL`)
+    .catch(() => {});
+  await db
+    .query(`ALTER TABLE ${TASK} ALTER COLUMN account_name DROP NOT NULL`)
+    .catch(() => {});
+
+  // 旧列保留历史正文，但新入队仅写 content_html，不能再要求旧列非空。
+  await db.query(`DO $$ BEGIN
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = '${prefixMap.db}publish_task'
+        AND column_name = 'original_content'
+    ) THEN
+      ALTER TABLE ${TASK} ALTER COLUMN original_content DROP NOT NULL;
+    END IF;
+  END $$`);
 
   // 旧列 original_content → content_html
   await db.query(
     `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS content_html TEXT`,
   );
-  await db.query(
-    `UPDATE ${TASK} SET content_html = original_content WHERE content_html IS NULL AND original_content IS NOT NULL`,
-  ).catch(() => {});
+  await db
+    .query(
+      `UPDATE ${TASK} SET content_html = original_content WHERE content_html IS NULL AND original_content IS NOT NULL`,
+    )
+    .catch(() => {});
   // 旧表可能 content_html 是 NOT NULL（刚建的）；对新行不影响
-  await db.query(
-    `ALTER TABLE ${TASK} ALTER COLUMN content_html DROP NOT NULL`,
-  ).catch(() => {});
+  await db
+    .query(`ALTER TABLE ${TASK} ALTER COLUMN content_html DROP NOT NULL`)
+    .catch(() => {});
 
   await db.query(
     `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS content_text TEXT`,
   );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS subtitle TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS tags TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS summary TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS cover TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS file_path TEXT`,
-  );
+  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS subtitle TEXT`);
+  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS tags TEXT`);
+  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS summary TEXT`);
+  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS cover TEXT`);
+  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS file_path TEXT`);
 }
 
 export class TaskStore {
@@ -344,19 +394,26 @@ export class TaskStore {
         account_id, name, channel, brand, login_name, password, login_url,
         headless, browser_status, login_status, login_block, daily_quota,
         endpoint, debug_port, browser_pid, create_timestamp, last_update_timestamp
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'closed', 'unknown', NULL, ?,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE, 'closed', 'unknown', NULL, ?,
                 NULL, NULL, NULL, ?, ?)`,
       [
-        input.account_id, input.name, input.channel, input.brand,
-        input.login_name, input.password, input.login_url,
-        input.headless, input.daily_quota, input.now, input.now,
+        input.account_id,
+        input.name,
+        input.channel,
+        input.brand ?? '',
+        input.login_name,
+        input.password,
+        input.login_url,
+        input.daily_quota,
+        input.now,
+        input.now,
       ],
     );
   }
 
   async getAccount(accountId: string): Promise<PublishAccount | undefined> {
     const rows = await this.query<AccountRow>(
-      `SELECT account_id, name, channel, brand, login_url, headless,
+      `SELECT account_id, name, channel, login_url, login_identity, headless,
               browser_status, login_status, login_block, login_checked_at,
               quota_blocked_at, daily_quota, quota_remaining, quota_day,
               endpoint, debug_port, browser_pid,
@@ -367,7 +424,7 @@ export class TaskStore {
     return rows[0] ? toAccount(rows[0]) : undefined;
   }
 
-  /** 仅在代填登录时读取，不出现在导出或详情。 */
+  /** 仅用于更新时保留旧字段，不向浏览器执行器提供凭证。 */
   async getAccountCredentials(accountId: string) {
     const rows = await this.query<{
       login_name: string | null;
@@ -378,6 +435,139 @@ export class TaskStore {
       [accountId],
     );
     return rows[0] ?? null;
+  }
+
+  async getLoginSession(accountId: string): Promise<LoginSessionRecord | null> {
+    const rows = await this.query<LoginSessionRecord>(
+      `SELECT * FROM ${LOGIN_SESSION} WHERE account_id = ?`,
+      [accountId],
+    );
+    return rows[0] ?? null;
+  }
+
+  async markLoginPending(accountId: string) {
+    await this.query(
+      `UPDATE ${ACCOUNT}
+       SET login_status = 'login_required', login_block = NULL,
+           login_checked_at = NULL, last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [new Date(), accountId],
+    );
+  }
+
+  async markLoginReady(accountId: string) {
+    await this.query(
+      `UPDATE ${ACCOUNT}
+       SET login_status = 'ready', login_block = NULL,
+           login_checked_at = ?, last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [new Date(), new Date(), accountId],
+    );
+  }
+
+  async saveAccountIdentity(accountId: string, identity: string) {
+    await this.query(
+      `UPDATE ${ACCOUNT}
+       SET login_identity = ?, last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [identity, new Date(), accountId],
+    );
+  }
+
+  async failLoginSession(accountId: string) {
+    await this.query(
+      `UPDATE ${LOGIN_SESSION}
+       SET status = 'failed', stage = 'failed', pending_request_id = NULL,
+           message = '账号信息已变更，请重新开始登录', version = version + 1,
+           last_update_timestamp = ?
+       WHERE account_id = ? AND status = 'active'`,
+      [new Date(), accountId],
+    );
+  }
+
+  async hasActiveLoginSession(accountId: string) {
+    const rows = await this.query<{ account_id: string }>(
+      `SELECT account_id FROM ${LOGIN_SESSION}
+       WHERE account_id = ? AND status = 'active' AND expires_at > NOW()
+       LIMIT 1`,
+      [accountId],
+    );
+    return rows.length > 0;
+  }
+
+  async listActiveLoginSessions() {
+    return this.query<LoginSessionRecord>(
+      `SELECT * FROM ${LOGIN_SESSION}
+       WHERE status = 'active' AND expires_at > NOW()
+       ORDER BY last_update_timestamp ASC`,
+    );
+  }
+
+  async saveLoginSession(session: LoginSessionWrite) {
+    const now = new Date();
+    await this.query(
+      `INSERT INTO ${LOGIN_SESSION} (
+        account_id, session_id, status, stage, version, pending_request_id,
+        message, account_identity, scan_app, qr_version, qr_created_at, expires_at,
+        create_timestamp, last_update_timestamp
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (account_id) DO UPDATE SET
+        session_id = EXCLUDED.session_id, status = EXCLUDED.status,
+        stage = EXCLUDED.stage, version = EXCLUDED.version,
+        pending_request_id = EXCLUDED.pending_request_id,
+        message = EXCLUDED.message, account_identity = EXCLUDED.account_identity,
+        scan_app = EXCLUDED.scan_app,
+        qr_version = EXCLUDED.qr_version, qr_created_at = EXCLUDED.qr_created_at,
+        expires_at = EXCLUDED.expires_at,
+        last_update_timestamp = EXCLUDED.last_update_timestamp`,
+      [
+        session.account_id,
+        session.session_id,
+        session.status,
+        session.stage,
+        session.version,
+        session.pending_request_id,
+        session.message,
+        session.account_identity,
+        session.scan_app,
+        session.qr_version,
+        session.qr_created_at,
+        session.expires_at,
+        now,
+        now,
+      ],
+    );
+  }
+
+  async updateLoginSession(
+    session: LoginSessionWrite,
+    expectedVersion: number,
+  ) {
+    const rows = await this.query<{ session_id: string }>(
+      `UPDATE ${LOGIN_SESSION}
+       SET status = ?, stage = ?, version = ?, pending_request_id = ?,
+           message = ?, account_identity = ?, scan_app = ?, qr_version = ?, qr_created_at = ?,
+           expires_at = ?, last_update_timestamp = ?
+       WHERE account_id = ? AND session_id = ? AND version = ?
+       RETURNING session_id`,
+      [
+        session.status,
+        session.stage,
+        session.version,
+        session.pending_request_id,
+        session.message,
+        session.account_identity,
+        session.scan_app,
+        session.qr_version,
+        session.qr_created_at,
+        session.expires_at,
+        new Date(),
+        session.account_id,
+        session.session_id,
+        expectedVersion,
+      ],
+    );
+    return rows.length === 1;
   }
 
   async getAccountRuntime(accountId: string) {
@@ -402,10 +592,6 @@ export class TaskStore {
       where.push('channel = ?');
       params.push(query.channel);
     }
-    if (query.brand) {
-      where.push('brand = ?');
-      params.push(query.brand);
-    }
     if (query.name) {
       where.push(`name LIKE ? ESCAPE '\\'`);
       params.push(likePattern(query.name));
@@ -420,7 +606,7 @@ export class TaskStore {
       params,
     );
     const rows = await this.query<AccountRow>(
-      `SELECT account_id, name, channel, brand, login_url, headless,
+      `SELECT account_id, name, channel, login_url, login_identity, headless,
               browser_status, login_status, login_block, login_checked_at,
               quota_blocked_at, daily_quota, quota_remaining, quota_day,
               endpoint, debug_port, browser_pid,
@@ -430,7 +616,10 @@ export class TaskStore {
        LIMIT ? OFFSET ?`,
       [...params, query.size, (query.current - 1) * query.size],
     );
-    return { list: rows.map(toAccount), count: Number(countRows[0]?.count ?? 0) };
+    return {
+      list: rows.map(toAccount),
+      count: Number(countRows[0]?.count ?? 0),
+    };
   }
 
   async updateAccount(
@@ -440,7 +629,6 @@ export class TaskStore {
       login_name?: string | null;
       password?: string | null;
       login_url?: string | null;
-      headless?: boolean;
       daily_quota?: number | null;
     },
   ) {
@@ -450,19 +638,30 @@ export class TaskStore {
     await this.query(
       `UPDATE ${ACCOUNT}
        SET name = ?, login_name = ?, password = ?, login_url = ?,
-           headless = ?, daily_quota = ?, last_update_timestamp = ?
+           daily_quota = ?, last_update_timestamp = ?
        WHERE account_id = ?`,
       [
         patch.name ?? current.name,
-        'login_name' in patch ? patch.login_name : creds?.login_name ?? null,
-        'password' in patch ? patch.password : creds?.password ?? null,
-        'login_url' in patch ? patch.login_url : creds?.login_url ?? null,
-        patch.headless ?? current.headless,
-        'daily_quota' in patch ? patch.daily_quota ?? null : current.daily_quota,
+        'login_name' in patch ? patch.login_name : (creds?.login_name ?? null),
+        'password' in patch ? patch.password : (creds?.password ?? null),
+        'login_url' in patch ? patch.login_url : (creds?.login_url ?? null),
+        'daily_quota' in patch
+          ? (patch.daily_quota ?? null)
+          : current.daily_quota,
         new Date(),
         accountId,
       ],
     );
+    if (
+      patch.login_name !== undefined || patch.password !== undefined ||
+      patch.login_url !== undefined
+    ) {
+      await this.failLoginSession(accountId);
+      await this.query(
+        `UPDATE ${ACCOUNT} SET login_status = 'unknown', login_block = NULL, login_checked_at = NULL WHERE account_id = ?`,
+        [accountId],
+      );
+    }
     return true;
   }
 
@@ -505,9 +704,21 @@ export class TaskStore {
     await this.query(
       `UPDATE ${ACCOUNT}
        SET login_status = ?, login_block = ?, login_checked_at = ?,
+           login_identity = CASE
+             WHEN ? = 'ready' THEN COALESCE(?, login_identity)
+             ELSE login_identity
+           END,
            last_update_timestamp = ?
        WHERE account_id = ?`,
-      [check.login_status, check.login_block ?? null, now, now, accountId],
+      [
+        check.login_status,
+        check.login_block ?? null,
+        now,
+        check.login_status,
+        check.account_identity ?? null,
+        now,
+        accountId,
+      ],
     );
   }
 
@@ -584,10 +795,20 @@ export class TaskStore {
                 NULL, NULL, ?, ?, ?)`,
       [
         input.task_id,
-        input.title, input.subtitle, input.channel, input.brand,
-        input.content_html, input.content_text, tagsJson,
-        input.summary, input.cover, input.file_path ?? null,
-        input.submit, input.now, input.now, input.now,
+        input.title,
+        input.subtitle,
+        input.channel,
+        input.brand,
+        input.content_html,
+        input.content_text,
+        tagsJson,
+        input.summary,
+        input.cover,
+        input.file_path ?? null,
+        input.submit,
+        input.now,
+        input.now,
+        input.now,
       ],
     );
   }
@@ -636,7 +857,10 @@ export class TaskStore {
        LIMIT ? OFFSET ?`,
       [...params, query.size, (query.current - 1) * query.size],
     );
-    return { list: rows.map(toListItem), count: Number(countRows[0]?.count ?? 0) };
+    return {
+      list: rows.map(toListItem),
+      count: Number(countRows[0]?.count ?? 0),
+    };
   }
 
   async queue(): Promise<{
@@ -696,41 +920,43 @@ export class TaskStore {
              WHERE task_id = ? AND status = 'pending'`,
             [now, task.task_id],
           );
-          return toInfo({ ...task, status: 'running', last_update_timestamp: now });
+          return toInfo({
+            ...task,
+            status: 'running',
+            last_update_timestamp: now,
+          });
         }
 
         // 渠道默认额度（null=无限制，0=跳过渠道，正数=上限）
         const channelDefault = CHANNEL_DAILY_LIMIT[task.channel] ?? null;
 
-        // brand 为空时按渠道任选账号
-        const brandClause = task.brand ? 'AND a.brand = ?' : '';
-
         // effective_quota = COALESCE(a.daily_quota, channelDefault)
         // 账号级 0 表示暂停，渠道级 0 也同样跳过
         // 额度非空时才做计数检查：count(success today) < effective_quota
         //
-        // SQL 占位符顺序：
-        //   1. a.channel = ?
-        //   2. (a.brand = ?)  —— 有 brand 时才有
-        //   3. a.quota_blocked_at < ?    (todayStart)
-        //   4. COALESCE(a.daily_quota, ?) IS DISTINCT FROM 0  (channelDefault)
-        //   5. COALESCE(a.daily_quota, ?) IS NULL              (channelDefault)
-        //   6. s.last_update_timestamp >= ?                    (todayStart)
-        //   7. < COALESCE(a.daily_quota, ?)                   (channelDefault)
-        const acctParams: unknown[] = task.brand
-          ? [task.channel, task.brand, todayStart, channelDefault, channelDefault, todayStart, channelDefault]
-          : [task.channel,             todayStart, channelDefault, channelDefault, todayStart, channelDefault];
+        const acctParams: unknown[] = [
+          task.channel,
+          todayStart,
+          channelDefault,
+          channelDefault,
+          todayStart,
+          channelDefault,
+        ];
 
         const accts = await query<{ account_id: string; name: string }>(
           `SELECT a.account_id, a.name
            FROM ${ACCOUNT} a
            WHERE a.channel = ?
-             ${brandClause}
              AND a.login_status = 'ready'
              AND (a.quota_blocked_at IS NULL OR a.quota_blocked_at < ?)
              AND NOT EXISTS (
                SELECT 1 FROM ${TASK} r
                WHERE r.account_id = a.account_id AND r.status = 'running'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM ${LOGIN_SESSION} l
+               WHERE l.account_id = a.account_id
+                 AND l.status = 'active' AND l.expires_at > NOW()
              )
              AND COALESCE(a.daily_quota, ?) IS DISTINCT FROM 0
              AND (
@@ -795,7 +1021,7 @@ export class TaskStore {
 
   async exportAccounts(): Promise<ExportAccount[]> {
     const rows = await this.query<AccountRow>(
-      `SELECT account_id, name, channel, brand, browser_status,
+      `SELECT account_id, name, channel, login_identity,
               login_status, login_block, login_checked_at
        FROM ${ACCOUNT}
        ORDER BY create_timestamp ASC, account_id ASC`,
@@ -804,8 +1030,7 @@ export class TaskStore {
       account_id: row.account_id,
       name: row.name,
       channel: row.channel,
-      brand: row.brand,
-      browser_status: row.browser_status,
+      login_identity: row.login_identity ?? null,
       login_status: row.login_status ?? 'unknown',
       login_block: row.login_block ?? null,
       login_checked_at: toIso(row.login_checked_at),

@@ -1,10 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { qrImageBase64 } from '@/hooks/channel-login/check.js';
 
-import { DIRS } from '@/configs/dirs.js';
-
-import type { TaskStore } from '@/store/tasks.js';
 import type { ExportAccount } from '@repo/types';
+import type { TaskStore } from '@/store/tasks.js';
 
 /**
  * export.accounts：登录、账号状态给 CMC-AI。
@@ -15,7 +12,7 @@ export async function exportAccounts(store: TaskStore) {
   const list = await store.exportAccounts();
   const filled: ExportAccount[] = list.map((row) => ({
     ...row,
-    qr_image: row.login_block === 'qr' ? readQrImage(row.account_id) : null,
+    qr_image: row.login_block === 'qr' ? qrImageBase64(row.account_id) : null,
   }));
   return { list: filled };
 }
@@ -24,14 +21,4 @@ export async function exportAccounts(store: TaskStore) {
 export async function exportTasks(store: TaskStore) {
   const list = await store.exportTasks();
   return { list };
-}
-
-function readQrImage(accountId: string): string | null {
-  const p = join(DIRS.TEMP, `qr-${accountId}.png`);
-  try {
-    if (existsSync(p)) return readFileSync(p).toString('base64');
-  } catch {
-    // ignore
-  }
-  return null;
 }
