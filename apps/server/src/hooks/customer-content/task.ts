@@ -93,6 +93,21 @@ export async function taskDetail(store: TaskStore, body: TaskId | undefined) {
   return { info };
 }
 
+export async function retryTask(store: TaskStore, body: TaskId | undefined, now: Date) {
+  const taskId = (body?.task_id ?? '').trim();
+  if (!taskId) throw new ApiError('参数异常');
+  const info = await store.get(taskId);
+  if (!info) throw new ApiError('任务不存在');
+  if (info.status === 'running') throw new ApiError('任务正在执行');
+  if (info.status === 'success') throw new ApiError('任务已完成');
+  if (info.status === 'pending') return { task_id: taskId, status: info.status };
+  const status = await store.retryTask(taskId, now);
+  if (!status) throw new ApiError('任务不存在');
+  if (status === 'running') throw new ApiError('任务正在执行');
+  if (status === 'success') throw new ApiError('任务已完成');
+  return { task_id: taskId, status };
+}
+
 export async function removeTask(store: TaskStore, body: TaskId | undefined) {
   const taskId = (body?.task_id ?? '').trim();
   if (!taskId) throw new ApiError('参数异常');

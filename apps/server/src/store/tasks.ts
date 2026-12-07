@@ -1051,6 +1051,29 @@ export class TaskStore {
     );
   }
 
+  /** 失败任务重新排到队尾。只改 failed，避免把已完成或正在执行的再发一次。 */
+  async retryTask(taskId: string, now = new Date()): Promise<PublishTaskStatus | undefined> {
+    return this.db.transactions(async (query: Query) => {
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
+      const rows = await query<{ status: PublishTaskStatus }>(
+        `SELECT status FROM ${TASK} WHERE task_id = ? FOR UPDATE`,
+        [taskId],
+      );
+      const current = rows[0]?.status;
+      if (!current || current !== 'failed') return current;
+      await query(
+        `UPDATE ${TASK}
+         SET status = 'pending', account_id = NULL, account_name = NULL,
+             url = NULL, error_message = NULL, queued_at = ?,
+             last_update_timestamp = ?,
+             queue_order = (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM ${TASK} WHERE status = 'pending')
+         WHERE task_id = ? AND status = 'failed'`,
+        [now, now, taskId],
+      );
+      return 'pending';
+    });
+  }
+
   /** 发布时登录失效或额度用完：任务回到 pending，清空账号字段。 */
   async requeueTask(taskId: string, now = new Date()) {
     await this.query(

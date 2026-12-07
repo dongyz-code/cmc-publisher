@@ -66,13 +66,16 @@ export async function runClaimedTask(
   let browserOpened = false;
   try {
     if (isOwnedSite(task.channel)) {
+      browserOpened = true;
+      const { endpoint } = await ensureAccountBrowser(
+        store, account.account_id, account.login_url || channelRules.loginUrl,
+      );
       const started = Date.now();
       console.log(`[publish] ${task.task_id} start ${task.channel} ${task.title}`);
-      const result = await publishOwnedSite(store, task, account);
+      const result = await publishOwnedSite(store, task, account, endpoint);
       console.log(
         `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
       );
-      if (await holdAfterResult(store, task, account.account_id, result)) return;
       await store.finish(task.task_id, result);
       return;
     }

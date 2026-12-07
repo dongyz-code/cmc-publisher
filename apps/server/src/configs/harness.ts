@@ -50,6 +50,7 @@ export function harnessModelPatch() {
             models: [
               {
                 id: model,
+                input: ['text', 'image'],
                 contextWindow: 1_048_576,
                 maxTokens: 8192,
                 reasoningEfforts: {

@@ -408,6 +408,8 @@ export function spawnHarness(
     secrets?: string[];
     /** 不附着浏览器，只让模型读取工作目录里的稿件。 */
     textOnly?: boolean;
+    /** 超时后写给调用方的原因。登录核对沿用默认文案。 */
+    timeoutMessage?: string;
   } = {},
 ) {
   assertHarnessNode();
@@ -571,7 +573,7 @@ export function spawnHarness(
         clearTimeout(timer);
         if (stdoutLine.trim()) readEvent(stdoutLine);
         let detail = [harnessError, stderr, browserError].filter(Boolean).join('\n');
-        if (timedOut) detail = '登录状态检查超时，请确认页面可访问后重试';
+        if (timedOut) detail = options.timeoutMessage ?? '登录状态检查超时，请确认页面可访问后重试';
         for (const secret of [
           env.DEEPSEEK_API_KEY,
           ...(options.secrets ?? []),

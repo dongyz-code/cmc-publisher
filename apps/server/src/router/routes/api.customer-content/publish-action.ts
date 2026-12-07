@@ -22,6 +22,7 @@ import {
   listTasks,
   moveTask,
   removeTask,
+  retryTask,
   taskDetail,
   taskQueue,
 } from '@/hooks/customer-content/task.js';
@@ -104,6 +105,9 @@ function createHandler(store: TaskStore) {
     },
     async 'task.remove'({ body }: HandlerInput<'task.remove'>) {
       return { 'task.remove': await removeTask(store, body) };
+    },
+    async 'task.retry'({ body, now }: HandlerInput<'task.retry'>) {
+      return { 'task.retry': await retryTask(store, body, now) };
     },
     async 'export.accounts'() {
       return { 'export.accounts': await exportAccounts(store) };

@@ -77,7 +77,6 @@ export async function checkAccount(
     if (await store.hasActiveLoginSession(accountId))
       throw new ApiError('账号正在登录会话中，请先完成或取消登录');
     const request = checkLoginRequest(account);
-    await store.markLoginPending(accountId);
     try {
       const { endpoint } = await ensureAccountBrowser(store, accountId, request.login_url);
       const result = await runLoginHarness(endpoint, request);

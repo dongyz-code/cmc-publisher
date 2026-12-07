@@ -322,6 +322,11 @@ export type PublishAction = {
     req: { task_id: string };
     resp: 'ok';
   };
+  /** 失败任务重新入队。已在队列中的原样返回，正在执行或已完成的不重复发布。 */
+  'task.retry': {
+    req: { task_id: string };
+    resp: { task_id: string; status: PublishTaskStatus };
+  };
   'export.accounts': {
     req: Record<string, never>;
     resp: { list: ExportAccount[] };

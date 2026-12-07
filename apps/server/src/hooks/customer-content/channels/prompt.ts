@@ -27,7 +27,7 @@ export function buildPublishTaskPrompt(task: PublishTaskInfo, expectedIdentity?:
   if (task.cover) extras.push(`- 指定封面：${task.cover}`);
   const resultPath = join(resultsDir, `${task.task_id}.json`);
   const source = task.file_path
-    ? `读取原始稿件文件：${task.file_path}`
+    ? `读取原始稿件文件：${task.file_path}\n先加载 office 技能。PDF 用 office_render 阅读页面文字和排版。Word 先用 office_convert 转成 txt 读取正文，排版再用 office_render。不要在浏览器里打开本地文件。`
     : `HTML 正文：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；按渠道要求从 HTML 提取。'}`;
 
   return `# 渠道内容任务
