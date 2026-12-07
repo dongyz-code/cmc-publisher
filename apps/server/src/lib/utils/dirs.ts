@@ -70,17 +70,9 @@ export function initTempDirs({
     keepDay = 1;
   }
 
-  /** 移除过期临时目录 */
+  /** 移除过期的 YYYY-MM-DD 目录。其他名字的目录留给调用方处理。 */
   async function removeDirs() {
-    const now = new Date();
-    now.setDate(now.getDate() - keepDay - 1);
-
-    const dateStr = dayJsformat(now, 'YYYY-MM-DD');
-    const dirs = await fse.readdir(tempDir);
-
-    const list = dirs.filter((x) => x <= dateStr);
-
-    await Promise.all(list.map((x) => fse.remove(join(tempDir, x))));
+    await removeDatedDirs(tempDir, keepDay);
   }
 
   async function get() {
@@ -99,4 +91,20 @@ export function initTempDirs({
     /** 移除过期临时目录 */
     removeDirs,
   };
+}
+
+/** 删除目录下早于保留天数的 YYYY-MM-DD 子目录。 */
+export async function removeDatedDirs(dir: string, keepDay = 3) {
+  keepDay = Math.max(1, Math.floor(keepDay));
+  const now = new Date();
+  now.setDate(now.getDate() - keepDay - 1);
+  const dateStr = dayJsformat(now, 'YYYY-MM-DD');
+  let names: string[] = [];
+  try {
+    names = await fse.readdir(dir);
+  } catch {
+    return;
+  }
+  const expired = names.filter((name) => /^\d{4}-\d{2}-\d{2}$/u.test(name) && name <= dateStr);
+  await Promise.all(expired.map((name) => fse.remove(join(dir, name))));
 }

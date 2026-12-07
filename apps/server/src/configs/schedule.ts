@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { removeDatedDirs } from '@/lib/utils/dirs.js';
 import { ROOT_SCHEDULE } from '@/lib/utils/schedule.js';
 import { DIRS, TEMP_DIRS } from './dirs.js';
 import { logSection } from './utils.js';
@@ -16,6 +18,7 @@ export function addSchedule() {
     cron: '0 0 0 * * *',
     event: async () => {
       await TEMP_DIRS.removeDirs();
+      await removeDatedDirs(join(DIRS.LOG, 'harness'), 14);
     },
   });
 

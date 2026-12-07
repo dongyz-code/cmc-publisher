@@ -46,7 +46,24 @@ export function harnessModelPatch() {
             apiKeyEnv: 'DEEPSEEK_API_KEY',
             api: 'openai-completions',
             baseURL: baseUrl,
-            models: [{ id: model, contextWindow: 1_048_576, maxTokens: 8192 }],
+            reasoning: 'low',
+            models: [
+              {
+                id: model,
+                contextWindow: 1_048_576,
+                maxTokens: 8192,
+                reasoningEfforts: {
+                  off: null,
+                  low: 'low',
+                  high: 'high',
+                  max: 'max',
+                },
+                compat: {
+                  thinkingFormat: 'deepseek',
+                  supportsReasoningEffort: true,
+                },
+              },
+            ],
             retryPolicy: { mode: 'normal', maxRetries: 0 },
           },
         },

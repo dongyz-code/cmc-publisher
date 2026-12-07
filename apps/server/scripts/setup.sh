@@ -2,6 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Git Bash 的 /d/... 路径不能作为 pnpm file: 依赖；转成 Windows 盘符路径。
+if command -v cygpath >/dev/null 2>&1; then
+  ROOT="$(cygpath -m "$ROOT")"
+fi
 export DSH_HOME="$ROOT/.dsh"
 DSH="$ROOT/node_modules/.bin/dsh"
 if [[ ! -x "$DSH" ]]; then
@@ -36,21 +40,23 @@ node --input-type=module - "$DSH_HOME/profiles/publisher-run" "$ROOT/package.jso
 import { accessSync, constants } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+const importPath = (filePath) => import(pathToFileURL(filePath).href);
 const require = createRequire(join(process.argv[2], 'package.json'));
 // Harness supplies host peer dependencies through its runtime resolver.
 const serverRequire = createRequire(process.argv[3]);
 const installAnchor = serverRequire.resolve('@deepseek-ai/dsh/package.json');
 const hostRequire = createRequire(installAnchor);
-const { Context } = await import(hostRequire.resolve('@deepseek-ai/cordis'));
+const { Context } = await importPath(hostRequire.resolve('@deepseek-ai/cordis'));
 const { createRuntimeResolution, loadProfileDirectory, PluginPackages } =
-  await import(hostRequire.resolve('@deepseek-ai/dsh-app-boot'));
+  await importPath(hostRequire.resolve('@deepseek-ai/dsh-app-boot'));
 const profile = loadProfileDirectory('dsh', process.argv[2], installAnchor);
 const resolution = await createRuntimeResolution({ installAnchor, profile });
 const ctx = new Context();
 try {
   await ctx.plugin(PluginPackages, { resolution });
-  await import(require.resolve('@repo/dsh-playwright-secrets'));
+  await importPath(require.resolve('@repo/dsh-playwright-secrets'));
 } finally {
   await ctx.fiber.dispose();
 }

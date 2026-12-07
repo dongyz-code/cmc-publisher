@@ -8,12 +8,14 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ApiError } from '@/configs/error.js';
-import { DIRS } from '@/configs/dirs.js';
 import {
+  browserArtifactDir,
+  datedTempDir,
   dshBin,
   dshHome,
   patchesDir,
@@ -25,6 +27,7 @@ import { createRequire } from 'node:module';
 import { harnessEnv, harnessModelPatch } from '@/configs/harness.js';
 import { runProfile, taskTimeoutMs } from '@/configs/static.js';
 import { buildPublishTaskPrompt } from '@/hooks/customer-content/channels/prompt.js';
+import { createHarnessLog, summarizeToolInput } from '@/hooks/customer-content/harness/harness-log.js';
 import { loginFailure } from '@/hooks/channel-login/failure.js';
 
 import type { PublishTaskInfo } from '@repo/types';
@@ -301,8 +304,7 @@ export async function runLoginHarness(
   const id = `login-${request.account_id}-${randomUUID()}`;
   let workspace: string | undefined;
   try {
-    mkdirSync(DIRS.TEMP, { recursive: true });
-    workspace = mkdtempSync(join(DIRS.TEMP, `${id}-`));
+    workspace = mkdtempSync(join(datedTempDir(), `${id}-`));
     const secretValues: Record<string, string> = {};
     let secretIndex = 0;
     const redactInput = (value: string | undefined) => {
@@ -375,6 +377,15 @@ export async function runLoginHarness(
   }
 }
 
+function assertHarnessNode() {
+  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
+  // dsh 的入口用 import.meta.main 判断是否执行；该属性从 22.18 才有，更早的版本会空退出。
+  if (major > 22 || (major === 22 && minor >= 18)) return;
+  throw new Error(
+    `Harness 需要 Node.js 22.18 或更高版本，当前是 ${process.version}。请切换到 Node 24 后重启服务。`,
+  );
+}
+
 export function spawnHarness(
   patchId: string,
   endpoint: string,
@@ -387,20 +398,32 @@ export function spawnHarness(
     secrets?: string[];
   } = {},
 ) {
+  assertHarnessNode();
   const env = harnessEnv();
-  mkdirSync(DIRS.TEMP, { recursive: true });
   const isolatedHome = options.isolated
-    ? mkdtempSync(join(DIRS.TEMP, 'dsh-login-home-'))
+    ? mkdtempSync(join(datedTempDir(), 'dsh-login-home-'))
     : null;
   const workspace = options.workspace ?? rootDir;
   if (isolatedHome) {
-    symlinkSync(join(dshHome, 'profiles'), join(isolatedHome, 'profiles'), 'dir');
+    // A directory symlink needs Developer Mode or an elevated token on Windows.
+    symlinkSync(
+      join(dshHome, 'profiles'),
+      join(isolatedHome, 'profiles'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     mkdirSync(join(isolatedHome, 'sessions'), { recursive: true });
   }
   const patch = writeAttachPatch(patchId, endpoint, options.provider);
   const cleanup = () => {
     rmSync(patch, { force: true });
-    if (isolatedHome) rmSync(isolatedHome, { recursive: true, force: true });
+    if (isolatedHome) {
+      try {
+        unlinkSync(join(isolatedHome, 'profiles'));
+      } catch {
+        // The link is absent when setup failed before it was created.
+      }
+      rmSync(isolatedHome, { recursive: true, force: true });
+    }
   };
   return new Promise<{
     code: number | null;
@@ -411,8 +434,9 @@ export function spawnHarness(
   }>(
     (resolve, reject) => {
       const child = spawn(
-        dshBin,
+        process.execPath,
         [
+          dshBin,
           '--profile',
           runProfile,
           '--patch',
@@ -428,7 +452,7 @@ export function spawnHarness(
           cwd: workspace,
           env: {
             ...env,
-            ...(isolatedHome ? { DSH_HOME: isolatedHome } : {}),
+            DSH_HOME: isolatedHome ?? dshHome,
             ...(isolatedHome ? { DSH_TELEMETRY_DISABLED: '1' } : {}),
           },
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -442,32 +466,62 @@ export function spawnHarness(
       let loginResult: LoginHarnessResult | undefined;
       const reports = new Set<string>();
       const browserCalls = new Set<string>();
+      const toolStarted = new Map<string, number>();
       let browserError = '';
+      const harnessLog = createHarnessLog(patchId, [
+        env.DEEPSEEK_API_KEY,
+        ...(options.secrets ?? []),
+      ]);
+      harnessLog.write('start');
       const readEvent = (line: string) => {
         try {
           const event = JSON.parse(line) as {
             type?: string;
             text?: string;
             message?: string;
-            reason?: { error?: { message?: string } };
+            phase?: string;
+            turn?: number;
+            step?: number;
+            reason?: { kind?: string; error?: { message?: string } };
             callId?: string;
             tool?: string;
             status?: string;
             result?: string;
+            input?: unknown;
+            arguments?: unknown;
+            args?: unknown;
+            usage?: { inputTokens?: number; outputTokens?: number };
           };
-          if (event.type === 'final' && typeof event.text === 'string') {
+          if (event.type === 'status' && event.phase) {
+            const tokens = event.usage
+              ? ` in=${event.usage.inputTokens ?? '-'} out=${event.usage.outputTokens ?? '-'}`
+              : '';
+            harnessLog.write(`status ${event.phase} turn=${event.turn ?? '-'} step=${event.step ?? '-'}${tokens}`);
+          } else if (event.type === 'text' && event.text) {
+            harnessLog.write(`text ${summarizeToolInput(event.text)}`);
+          } else if (event.type === 'final' && typeof event.text === 'string') {
             answer = event.text;
             harnessError = event.reason?.error?.message || harnessError;
+            harnessLog.write(`final ${event.reason?.kind ?? ''} ${summarizeToolInput(event.text)}`);
           } else if (event.type === 'error' && typeof event.message === 'string') {
             harnessError = event.message;
-          } else if (event.type === 'tool_call' && event.tool === 'report_login_result' && event.callId) {
-            reports.add(event.callId);
-          } else if (event.type === 'tool_call' && event.tool?.startsWith('mcp__playwright') && event.callId) {
-            browserCalls.add(event.callId);
-          } else if (event.type === 'tool_result' && event.callId && browserCalls.has(event.callId) && event.status === 'error') {
-            browserError = event.result || '浏览器工具执行失败';
-          } else if (event.type === 'tool_result' && event.callId && reports.has(event.callId) && event.status === 'completed' && typeof event.result === 'string') {
-            loginResult = parseLoginHarnessResult(event.result);
+            harnessLog.write(`error ${summarizeToolInput(event.message)}`);
+          } else if (event.type === 'tool_call' && event.tool) {
+            if (event.callId) toolStarted.set(event.callId, Date.now());
+            const input = event.input ?? event.arguments ?? event.args;
+            harnessLog.write(`call ${event.tool} ${summarizeToolInput(input)}`);
+            if (event.tool === 'report_login_result' && event.callId) reports.add(event.callId);
+            if (event.tool.startsWith('mcp__playwright') && event.callId) browserCalls.add(event.callId);
+          } else if (event.type === 'tool_result' && event.callId) {
+            const waited = toolStarted.get(event.callId);
+            const seconds = waited == null ? '' : ` ${((Date.now() - waited) / 1000).toFixed(1)}s`;
+            harnessLog.write(`result ${event.status ?? ''}${seconds} ${summarizeToolInput(event.result ?? '')}`);
+            if (browserCalls.has(event.callId) && event.status === 'error') {
+              browserError = event.result || '浏览器工具执行失败';
+            }
+            if (reports.has(event.callId) && event.status === 'completed' && typeof event.result === 'string') {
+              loginResult = parseLoginHarnessResult(event.result);
+            }
           }
         } catch {
           // Partial JSON is buffered until close; other progress output is ignored.
@@ -494,6 +548,7 @@ export function spawnHarness(
 
       child.on('error', (error) => {
         clearTimeout(timer);
+        harnessLog.write(`spawn-error ${error.message}`);
         cleanup();
         reject(error);
       });
@@ -515,6 +570,7 @@ export function spawnHarness(
             }
           }
         }
+        harnessLog.write(`close code=${timedOut ? 124 : code ?? 'null'}`);
         cleanup();
         resolve({
           code: timedOut ? 124 : code,
@@ -536,9 +592,12 @@ export function runPublishTask(
   writeTaskFile(task, expectedIdentity);
   mkdirSync(resultsDir, { recursive: true });
   rmSync(resultFile(task.task_id), { force: true });
-  const prompt = `读取 tasks/${task.task_id}.md，严格遵守文档中的全渠道固定执行步骤、该渠道专属步骤和唯一结果协议，在当前账号浏览器执行本任务。任务文件规定唯一结果文件为 results/${task.task_id}.json。完成或停止后立即结束，不得复用旧结果。`;
+  const taskPath = taskFile(task.task_id);
+  const resultPath = resultFile(task.task_id);
+  const workspace = browserArtifactDir(task.task_id);
+  const prompt = `读取 ${taskPath}，严格遵守文档中的全渠道固定执行步骤、该渠道专属步骤和唯一结果协议，在当前账号浏览器执行本任务。任务文件规定唯一结果文件为 ${resultPath}。截图只写当前工作目录。完成或停止后立即结束，不得复用旧结果。`;
 
-  return spawnHarness(task.task_id, endpoint, prompt).then(
+  return spawnHarness(task.task_id, endpoint, prompt, { workspace }).then(
     ({ code, detail }) => {
       try {
         return readResultFile(task.task_id);

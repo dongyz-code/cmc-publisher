@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { resultsDir } from '@/configs/dirs.js';
 import { getChannelPrompt } from './index.js';
 
 import type { PublishTaskInfo } from '@repo/types';
@@ -23,6 +25,7 @@ export function buildPublishTaskPrompt(task: PublishTaskInfo, expectedIdentity?:
   if (task.tags?.length) extras.push(`- 指定话题：${task.tags.join('、')}`);
   if (task.summary) extras.push(`- 指定摘要：${task.summary}`);
   if (task.cover) extras.push(`- 指定封面：${task.cover}`);
+  const resultPath = join(resultsDir, `${task.task_id}.json`);
   const source = task.file_path
     ? `读取原始稿件文件：${task.file_path}`
     : `HTML 正文：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；按渠道要求从 HTML 提取。'}`;
@@ -61,7 +64,7 @@ ${source}
 
 ## 全渠道统一结果协议
 
-只写一个合法 JSON 对象到 \`results/${task.task_id}.json\`，不加 Markdown、不加其他字段：
+只写一个合法 JSON 对象到 \`${resultPath}\`，不加 Markdown、不加其他字段：
 
 \`{"url":null,"status":"failed","error_message":"具体原因","remaining_quota":null}\`
 
@@ -73,5 +76,6 @@ ${source}
 - 其他失败：status=failed、url=null、error_message 写具体步骤和原因；若提交可能已发生但未能确认，明确写“提交状态不确定，需人工核对；不要重试”。
 - remaining_quota 只写页面明确显示的非负整数；未显示写 null，不估算。
 - 不写 Cookie、密码、验证码、手机号或二维码认证内容。
+- 截图、页面快照和控制台日志只写当前工作目录，不要在服务根目录新建文件。
 `;
 }

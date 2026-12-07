@@ -82,7 +82,12 @@ export async function runClaimedTask(
       await store.syncQuotaRemaining(account.account_id, newRemaining);
     }
 
+    const started = Date.now();
+    console.log(`[publish] ${task.task_id} start ${task.channel} ${task.title}`);
     const result = await runTask(task, endpoint, account.login_identity);
+    console.log(
+      `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
+    );
 
     // 用 Harness 观测值矫正预估配额
     if (result.remaining_quota !== null) {
@@ -102,10 +107,12 @@ export async function runClaimedTask(
     if (await holdAfterResult(store, task, account.account_id, result)) return;
     await store.finish(task.task_id, result);
   } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : '发布执行失败';
+    console.error('publish failed', task.task_id, errorMessage);
     await store.finish(task.task_id, {
       status: 'failed',
       url: null,
-      error_message: error instanceof Error ? error.message : '发布执行失败',
+      error_message: errorMessage,
       remaining_quota: null,
     });
   } finally {
