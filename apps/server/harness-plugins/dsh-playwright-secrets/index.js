@@ -26,7 +26,7 @@ export function apply(ctx, config) {
   if (!existsSync(cli)) throw new Error(`Playwright MCP CLI not found: ${cli}`);
   const args = [cli, '--browser', 'chromium', '--cdp-endpoint', config.endpoint];
   // Return Playwright's locator/navigation error before the outer MCP deadline.
-  args.push('--output-dir', config.outputDir, '--timeout-action', '5000', '--timeout-navigation', '10000');
+  args.push('--snapshot-boxes', '--output-dir', config.outputDir, '--timeout-action', '5000', '--timeout-navigation', '10000');
   if (config.secretsFile) args.push('--secrets', config.secretsFile);
 
   const env = Object.fromEntries(

@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@/configs/error.js';
 import { assertLoginIdle } from '@/hooks/channel-login/activity.js';
+import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
-  allocateDebugPort,
-  browserAlive,
+  ensureAccountBrowser,
+  findAccountBrowser,
   closeAccountBrowser,
-  openAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import {
   isUniqueViolation,
@@ -141,8 +141,8 @@ export async function removeAccount(
     throw new ApiError('账号登录会话进行中，请先取消登录');
   if (await store.hasRunningTask(accountId))
     throw new ApiError('账号仍有正在执行的任务');
-  const runtime = await store.getAccountRuntime(accountId);
-  closeAccountBrowser(runtime?.browser_pid ?? null);
+  const instance = await findAccountBrowser(accountId);
+  closeAccountBrowser(instance?.pid ?? null);
   await store.removeAccount(accountId);
   return 'ok' as const;
 }
@@ -154,19 +154,10 @@ export async function openAccount(
   const accountId = requiredText(body?.account_id);
   const account = await store.getAccount(accountId);
   if (!account) throw new ApiError('账号不存在');
-  const runtime = await store.getAccountRuntime(accountId);
-  if (runtime?.endpoint && browserAlive(runtime.browser_pid)) {
-    return { endpoint: runtime.endpoint };
-  }
-  const debugPort =
-    runtime?.debug_port ??
-    (await allocateDebugPort(await store.usedDebugPorts()));
   try {
-    const opened = await openAccountBrowser({
-      accountId,
-      debugPort,
-    });
-    await store.markBrowserOpen(accountId, opened);
+    const opened = await ensureAccountBrowser(
+      store, accountId, account.login_url || getChannelPrompt(account.channel).loginUrl,
+    );
     return { endpoint: opened.endpoint };
   } catch (error) {
     throw new ApiError(
@@ -186,8 +177,8 @@ export async function closeAccount(
   if (await store.hasActiveLoginSession(accountId))
     throw new ApiError('账号登录会话进行中，请先取消登录');
   if (await store.hasRunningTask(accountId)) throw new ApiError('任务正在执行');
-  const runtime = await store.getAccountRuntime(accountId);
-  closeAccountBrowser(runtime?.browser_pid ?? null);
+  const instance = await findAccountBrowser(accountId);
+  closeAccountBrowser(instance?.pid ?? null);
   await store.markBrowserClosed(accountId);
   return 'ok' as const;
 }

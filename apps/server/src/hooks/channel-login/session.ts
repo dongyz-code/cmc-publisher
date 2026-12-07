@@ -5,10 +5,8 @@ import { loginFailure } from '@/hooks/channel-login/failure.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import {
-  allocateDebugPort,
-  browserAlive,
-  closeAccountBrowser,
-  openAccountBrowser,
+  ensureAccountBrowser,
+  findAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
 
@@ -192,11 +190,12 @@ async function transitionFromHarness(
   secrets: string[] = [],
 ): Promise<{ session: LoginSessionRecord; facts: LoginHarnessResponse }> {
   const account = await store.getAccount(session.account_id);
-  const runtime = await store.getAccountRuntime(session.account_id);
-  if (!account || !runtime?.endpoint || !browserAlive(runtime.browser_pid)) {
+  const runtime = account ? await findAccountBrowser(session.account_id) : undefined;
+  if (!account || !runtime) {
     const failed = await unsupported(store, session, 'failed', '账号浏览器已关闭，请重新开始登录');
     throw new ApiError(failed.message);
   }
+  await store.markBrowserOpen(account.account_id, runtime);
   const rules = getChannelPrompt(account.channel);
   const loginUrl = account.login_url || rules.loginUrl;
   if (!loginUrl) throw new ApiError('请先配置登录地址');
@@ -238,9 +237,13 @@ async function transitionFromHarness(
   await store.applyLoginCheck(account.account_id, check);
 
   if (
+    check.login_status !== 'ready' &&
     !['observe', 'check'].includes(action) &&
     result.action_result !== 'completed' &&
-    !(action === 'start' && result.action_result === 'not_applicable')
+    !(action === 'start' && (
+      result.action_result === 'not_applicable' ||
+      ['provide_password', 'provide_phone', 'scan_qr', 'confirm_on_phone', 'select_account', 'unsupported_challenge'].includes(result.next_action)
+    ))
   ) {
     throw new ApiError(result.error_message || '平台页面没有确认本次登录操作已完成');
   }
@@ -378,24 +381,11 @@ export async function startLoginSession(store: TaskStore, body: { account_id?: u
     try { url = new URL(loginUrl); } catch { throw new ApiError('登录地址必须是 HTTP(S) 地址'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new ApiError('登录地址必须是 HTTP(S) 地址');
     await store.markLoginPending(accountId);
+    await ensureAccountBrowser(store, accountId, loginUrl);
     const existing = await store.getLoginSession(accountId);
     if (existing?.status === 'active' && new Date(existing.expires_at).getTime() > Date.now()) {
       scheduleAdvance(store, existing);
       return snapshot(store, existing);
-    }
-    const runtime = await store.getAccountRuntime(accountId);
-    let endpoint = runtime?.endpoint;
-    if (!endpoint || !browserAlive(runtime.browser_pid)) {
-      if (runtime) {
-        closeAccountBrowser(runtime.browser_pid);
-        await store.markBrowserClosed(accountId);
-      }
-      const opened = await openAccountBrowser({
-        accountId,
-        debugPort: runtime?.debug_port ?? await allocateDebugPort(await store.usedDebugPorts()),
-      });
-      await store.markBrowserOpen(accountId, opened);
-      endpoint = opened.endpoint;
     }
     observed.delete(accountId);
     const session = await createOrUpdate(store, accountId, {

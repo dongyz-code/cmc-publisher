@@ -969,7 +969,8 @@ export class TaskStore {
                ) < COALESCE(a.daily_quota, ?)
              )
            ORDER BY a.create_timestamp ASC
-           LIMIT 1`,
+           LIMIT 1
+           FOR UPDATE OF a SKIP LOCKED`,
           acctParams,
         );
 

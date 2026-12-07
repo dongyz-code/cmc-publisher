@@ -9,7 +9,7 @@ export function publishMode(task: PublishTaskInfo, channel: ChannelPrompt) {
   return task.submit ? ('publish' as const) : ('draft' as const);
 }
 
-export function buildPublishTaskPrompt(task: PublishTaskInfo) {
+export function buildPublishTaskPrompt(task: PublishTaskInfo, expectedIdentity?: string | null) {
   const channel = getChannelPrompt(task.channel);
   const mode = publishMode(task, channel);
   const modeInstruction =
@@ -35,6 +35,7 @@ export function buildPublishTaskPrompt(task: PublishTaskInfo) {
 - 渠道：${channel.channel}
 - 账号 ID：${task.account_id ?? '未分配'}
 - 账号名称：${task.account_name ?? ''}
+- 已绑定平台身份：${expectedIdentity || '未提供，无法核对时停止'}
 - 品牌：${task.brand || '未指定'}
 - 标题：${task.title}
 ${extras.join('\n')}
@@ -44,7 +45,7 @@ ${extras.join('\n')}
 
 ## 全渠道固定执行步骤
 
-1. 确认当前是指定渠道后台，并核对当前账号与任务账号一致。绝不切换账号或登录其他账号。
+1. 确认当前是指定渠道后台，并用页面实际身份与上方“已绑定平台身份”核对；账号名称是内部备注，不是平台身份。身份不一致或无法核对就停止，按统一协议返回“需要重新登录”。绝不切换账号或登录其他账号。
 2. 登录页、验证码、扫码、手机确认、选择账号、注册/绑定/入驻页：停止，不继续编辑，不输入凭证，不发验证码、不授权、不发布。按统一协议返回“需要重新登录”。
 3. 按下方渠道专属步骤检查材料并填写。凡页面事实与规则不符、账号/标题/素材不确定，先停，不猜测、不编造。
 4. 最终提交最多一次。明确回执后才按标题在列表核对；超时、无回执或仍处理中不再次提交，只能按精确标题只读查询。出现多条或结果不明确均按失败报告并说明可能重复，不要再点。

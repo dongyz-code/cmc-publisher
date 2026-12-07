@@ -1,10 +1,6 @@
 import { queueConcurrency } from '@/configs/static.js';
 import { holdAfterResult, holdIfNotReady } from '@/hooks/channel-login/hold.js';
-import {
-  allocateDebugPort,
-  browserAlive,
-  openAccountBrowser,
-} from '@/hooks/customer-content/harness/browser-account.js';
+import { ensureAccountBrowser } from '@/hooks/customer-content/harness/browser-account.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import { runPublishTask } from '@/hooks/customer-content/harness/run-task.js';
 
@@ -17,7 +13,7 @@ export type WorkerDeps = {
     account: PublishAccount,
     endpoint: string,
   ) => Promise<LoginCheckResult>;
-  runTask?: (task: PublishTaskInfo, endpoint: string) => Promise<TaskResult>;
+  runTask?: (task: PublishTaskInfo, endpoint: string, expectedIdentity?: string | null) => Promise<TaskResult>;
 };
 
 export async function runClaimedTask(
@@ -54,18 +50,9 @@ export async function runClaimedTask(
   const account = await store.getAccount(task.account_id);
   try {
     if (!account) throw new Error('发布账号不存在');
-    const runtime = await store.getAccountRuntime(account.account_id);
-    let endpoint = runtime?.endpoint;
-    if (!endpoint || !browserAlive(runtime?.browser_pid ?? null)) {
-      const opened = await openAccountBrowser({
-        accountId: account.account_id,
-        debugPort:
-          runtime?.debug_port ??
-          (await allocateDebugPort(await store.usedDebugPorts())),
-      });
-      await store.markBrowserOpen(account.account_id, opened);
-      endpoint = opened.endpoint;
-    }
+    const { endpoint } = await ensureAccountBrowser(
+      store, account.account_id, account.login_url || channelRules.loginUrl,
+    );
     if (
       await holdIfNotReady(
         store,
@@ -83,7 +70,7 @@ export async function runClaimedTask(
       await store.syncQuotaRemaining(account.account_id, newRemaining);
     }
 
-    const result = await runTask(task, endpoint);
+    const result = await runTask(task, endpoint, account.login_identity);
 
     // 用 Harness 观测值矫正预估配额
     if (result.remaining_quota !== null) {

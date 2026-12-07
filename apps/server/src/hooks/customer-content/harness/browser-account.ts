@@ -1,13 +1,17 @@
 import { spawn } from 'node:child_process';
-import { existsSync, globSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { browsersDir } from '@/configs/dirs.js';
+import type { TaskStore } from '@/store/tasks.js';
 
 const PORT_START = 9300;
 const PORT_END = 9399;
+const pendingPorts = new Set<number>();
+type AccountBrowser = { endpoint: string; pid: number; debugPort: number };
+const opening = new Map<string, Promise<AccountBrowser>>();
 
 export function accountBrowserDir(accountId: string) {
   return join(browsersDir, accountId);
@@ -166,8 +170,10 @@ function portFree(port: number) {
 export async function allocateDebugPort(used: number[]) {
   const taken = new Set(used);
   for (let port = PORT_START; port <= PORT_END; port += 1) {
-    if (taken.has(port)) continue;
+    if (taken.has(port) || pendingPorts.has(port)) continue;
+    pendingPorts.add(port);
     if (await portFree(port)) return port;
+    pendingPorts.delete(port);
   }
   throw new Error('没有可用的浏览器调试端口');
 }
@@ -198,8 +204,11 @@ async function waitForEndpoint(endpoint: string) {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(versionUrl);
-      if (response.ok) return;
+      const response = await fetch(versionUrl, { signal: AbortSignal.timeout(1500) });
+      if (response.ok) {
+        const version = await response.json() as { Browser?: string };
+        if (/chrome|chromium|edg/iu.test(version.Browser ?? '')) return;
+      }
     } catch {
       // 浏览器还在启动。
     }
@@ -208,10 +217,118 @@ async function waitForEndpoint(endpoint: string) {
   throw new Error('浏览器调试端口没有就绪');
 }
 
+/** Read process metadata only; all platform pages remain under Harness control. */
+function accountProcesses(accountId: string): AccountBrowser[] {
+  if (!/^[\da-f-]+$/iu.test(accountId)) throw new Error('账号ID格式无效');
+  const found: AccountBrowser[] = [];
+  if (process.platform === 'linux') {
+    const profile = accountBrowserDir(accountId);
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/u.test(entry)) continue;
+      try {
+        const executable = readlinkSync(`/proc/${entry}/exe`);
+        if (!/\/(?:chrome|chromium|chromium-browser|google-chrome(?:-stable)?)$/u.test(executable)) continue;
+        // Chromium can rewrite argv into a single space-separated process title.
+        const command = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll('\0', ' ');
+        if (/(?:^|\s)--type=/u.test(command)) continue;
+        if (!command.includes(`--user-data-dir=${profile} `) && !command.includes(`--user-data-dir="${profile}" `)) continue;
+        const port = Number(command.match(/(?:^|\s)--remote-debugging-port=(\d+)(?:\s|$)/u)?.[1]);
+        if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error('账号浏览器未启用有效调试端口');
+        found.push({ pid: Number(entry), debugPort: port, endpoint: `http://127.0.0.1:${port}` });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'EACCES') continue;
+        throw error;
+      }
+    }
+  }
+  if (isWsl() || process.platform === 'win32') {
+    const profileScript = isWsl()
+      ? `Join-Path (Join-Path $env:LOCALAPPDATA 'CMC-Publisher\\browsers') '${accountId}'`
+      : `'${accountBrowserDir(accountId).replaceAll("'", "''")}'`;
+    const output = runPowerShell(`
+$ErrorActionPreference = 'Stop'
+$profile = ${profileScript}
+$found = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'msedge.exe' OR Name = 'chromium.exe'" | Where-Object {
+  $line = $_.CommandLine
+  if (!$line -or $line -match '--type=') { return $false }
+  $match = [regex]::Match($line, '--user-data-dir=(?:"([^\"]+)"|(\\S+))')
+  $match.Success -and (($match.Groups[1].Value + $match.Groups[2].Value) -ieq $profile)
+} | ForEach-Object {
+  $match = [regex]::Match($_.CommandLine, '--remote-debugging-port=(\\d+)')
+  if (!$match.Success) { throw '账号浏览器未启用调试端口' }
+  @{ pid = $_.ProcessId; port = [int]$match.Groups[1].Value }
+})
+ConvertTo-Json -InputObject $found -Compress
+`, 10_000);
+    const processes = JSON.parse(output || '[]') as { pid: number; port: number }[];
+    for (const item of processes) {
+      if (!Number.isInteger(item.port) || item.port <= 0 || item.port > 65535) throw new Error('账号浏览器调试端口无效');
+      found.push({ pid: isWsl() ? -item.pid : item.pid, debugPort: item.port, endpoint: `http://127.0.0.1:${item.port}` });
+    }
+  }
+  return found;
+}
+
+export async function findAccountBrowser(accountId: string) {
+  const instances = accountProcesses(accountId);
+  if (instances.length > 1) throw new Error('同一账号存在多个浏览器实例，请先关闭重复实例；未自动选择或切换');
+  const instance = instances[0];
+  if (instance) {
+    try { await waitForEndpoint(instance.endpoint); } catch {
+      throw new Error('已找到该账号浏览器，但调试端口无法连接；保留原实例，未另开浏览器');
+    }
+  }
+  return instance;
+}
+
+/** All entry points recover the browser by its account profile, not a stale PID. */
+export async function ensureAccountBrowser(store: TaskStore, accountId: string, loginUrl: string) {
+  const active = opening.get(accountId);
+  if (active) return active;
+  const pending = (async () => {
+    const existing = await findAccountBrowser(accountId);
+    if (existing) {
+      await store.markBrowserOpen(accountId, existing);
+      return existing;
+    }
+    const runtime = await store.getAccountRuntime(accountId);
+    const debugPort = runtime?.debug_port && !pendingPorts.has(runtime.debug_port) && await portFree(runtime.debug_port)
+      ? runtime.debug_port
+      : await allocateDebugPort(await store.usedDebugPorts());
+    pendingPorts.add(debugPort);
+    const opened = await openAccountBrowser({ accountId, debugPort, loginUrl });
+    const confirmed = await findAccountBrowser(accountId);
+    if (!confirmed || confirmed.debugPort !== opened.debugPort) {
+      throw new Error('账号浏览器实例与启动记录不一致，未连接其他实例');
+    }
+    await store.markBrowserOpen(accountId, confirmed);
+    return confirmed;
+  })();
+  opening.set(accountId, pending);
+  try { return await pending; } finally { opening.delete(accountId); }
+}
+
 export async function openAccountBrowser(input: {
   accountId: string;
   debugPort: number;
+  loginUrl: string;
 }) {
+  try {
+    return await launchAccountBrowser(input);
+  } finally {
+    pendingPorts.delete(input.debugPort);
+  }
+}
+
+async function launchAccountBrowser(input: {
+  accountId: string;
+  debugPort: number;
+  loginUrl: string;
+}) {
+  const loginUrl = new URL(input.loginUrl);
+  if (!['http:', 'https:'].includes(loginUrl.protocol) || loginUrl.username || loginUrl.password) {
+    throw new Error('登录地址必须是 HTTP(S) 地址');
+  }
   const chrome = findChrome();
   if (!chrome) {
     throw new Error('未找到 Chrome 或 Chromium，请先在运行后端的系统中安装浏览器');
@@ -223,15 +340,23 @@ export async function openAccountBrowser(input: {
       if (!/^[\da-f-]+$/iu.test(input.accountId)) {
         throw new Error('账号ID格式无效');
       }
+      const windowsChrome = spawnSync('wslpath', ['-w', chrome], {
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      if (windowsChrome.error || windowsChrome.status !== 0 || !windowsChrome.stdout.trim()) {
+        throw new Error('无法转换 Windows Chrome 路径');
+      }
       const script = `
 $ErrorActionPreference = 'Stop'
-$chrome = '${chrome.replaceAll("'", "''")}'
+$chrome = '${windowsChrome.stdout.trim().replaceAll("'", "''")}'
 $account = '${input.accountId}'
 $port = ${input.debugPort}
+$url = '${loginUrl.href.replaceAll("'", "''")}'
 $root = Join-Path $env:LOCALAPPDATA 'CMC-Publisher\\browsers'
 $profile = Join-Path $root $account
 New-Item -ItemType Directory -Path $profile -Force | Out-Null
-$args = @('--user-data-dir="' + $profile + '"', '--remote-debugging-port=' + $port, '--remote-debugging-address=127.0.0.1', '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', 'about:blank') -join ' '
+$args = @('--user-data-dir="' + $profile + '"', '--remote-debugging-port=' + $port, '--remote-debugging-address=127.0.0.1', '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', $url) -join ' '
 $process = Start-Process -FilePath $chrome -ArgumentList $args -PassThru -WindowStyle Normal
 [Console]::Out.WriteLine($process.Id)
 `;
@@ -283,7 +408,7 @@ function findPlaywrightChromium(
 }
 
 async function openLinuxBrowser(
-  input: { accountId: string; debugPort: number },
+  input: { accountId: string; debugPort: number; loginUrl: string },
   chrome: string,
 ) {
   const userDataDir = accountBrowserDir(input.accountId);
@@ -298,7 +423,7 @@ async function openLinuxBrowser(
     '--disable-gpu',
   ];
   if (process.getuid?.() === 0) args.push('--no-sandbox');
-  args.push('about:blank');
+  args.push(new URL(input.loginUrl).href);
 
   const child = spawn(chrome, args, {
     detached: true,

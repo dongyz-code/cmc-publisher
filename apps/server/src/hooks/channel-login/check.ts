@@ -6,11 +6,7 @@ import { withLoginLock } from '@/hooks/channel-login/activity.js';
 import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
-import {
-  allocateDebugPort,
-  browserAlive,
-  openAccountBrowser,
-} from '@/hooks/customer-content/harness/browser-account.js';
+import { ensureAccountBrowser } from '@/hooks/customer-content/harness/browser-account.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
 
 import type { LoginHarnessRequest } from '@/hooks/customer-content/harness/run-task.js';
@@ -79,16 +75,7 @@ export async function checkAccount(
       throw new ApiError('账号正在登录会话中，请先完成或取消登录');
     const request = checkLoginRequest(account);
     await store.markLoginPending(accountId);
-    const runtime = await store.getAccountRuntime(accountId);
-    let endpoint = runtime?.endpoint;
-    if (!endpoint || !browserAlive(runtime?.browser_pid ?? null)) {
-      const opened = await openAccountBrowser({
-        accountId,
-        debugPort: runtime?.debug_port ?? await allocateDebugPort(await store.usedDebugPorts()),
-      });
-      await store.markBrowserOpen(accountId, opened);
-      endpoint = opened.endpoint;
-    }
+    const { endpoint } = await ensureAccountBrowser(store, accountId, request.login_url);
     const result = await runLoginHarness(endpoint, request);
     const check = interpretLoginHarnessResult(result, account.login_identity) satisfies LoginCheckResult;
     await store.applyLoginCheck(accountId, check);
