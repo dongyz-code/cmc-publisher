@@ -147,6 +147,7 @@ export type ExportTask = {
 };
 
 export type TaskEnqueueBody = {
+  request_id?: string;
   channel: string;
   title: string;
   /** 正文 HTML。与 upload_id 二选一，upload_id 优先。 */
@@ -282,7 +283,7 @@ export type PublishAction = {
   };
   'task.enqueue': {
     req: TaskEnqueueBody;
-    resp: { task_id: string; status: 'pending' };
+    resp: { task_id: string; status: PublishTaskStatus };
   };
   'task.queue': {
     req: Record<string, never>;
@@ -290,6 +291,10 @@ export type PublishAction = {
       running: PublishTaskListItem[];
       pending: PublishTaskListItem[];
     };
+  };
+  'task.reorder': {
+    req: { task_id: string; direction: 'up' | 'down' | 'top'; neighbor_id?: string };
+    resp: PublishAction['task.queue']['resp'];
   };
   'task.list': {
     req: {

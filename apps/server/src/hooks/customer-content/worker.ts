@@ -1,6 +1,9 @@
 import { queueConcurrency } from '@/configs/static.js';
 import { holdAfterResult, holdIfNotReady } from '@/hooks/channel-login/hold.js';
-import { ensureAccountBrowser } from '@/hooks/customer-content/harness/browser-account.js';
+import {
+  ensureAccountBrowser,
+  releaseAccountBrowser,
+} from '@/hooks/customer-content/harness/browser-account.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import { runPublishTask } from '@/hooks/customer-content/harness/run-task.js';
 
@@ -48,8 +51,17 @@ export async function runClaimedTask(
   }
 
   const account = await store.getAccount(task.account_id);
+  if (!account) {
+    await store.finish(task.task_id, {
+      status: 'failed',
+      url: null,
+      error_message: '发布账号不存在',
+      remaining_quota: null,
+    });
+    return;
+  }
+
   try {
-    if (!account) throw new Error('发布账号不存在');
     const { endpoint } = await ensureAccountBrowser(
       store, account.account_id, account.login_url || channelRules.loginUrl,
     );
@@ -96,6 +108,15 @@ export async function runClaimedTask(
       error_message: error instanceof Error ? error.message : '发布执行失败',
       remaining_quota: null,
     });
+  } finally {
+    try {
+      await releaseAccountBrowser(store, account.account_id);
+    } catch (error) {
+      console.error(
+        'close account browser failed',
+        error instanceof Error ? error.message : 'unknown error',
+      );
+    }
   }
 }
 

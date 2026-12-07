@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ApiError } from '@/configs/error.js';
 import { resolveUpload } from '@/hooks/customer-content/upload.js';
 import {
+  requiredText,
   optionalText,
   optionalTextOrNull,
   parseLimit,
@@ -28,7 +29,13 @@ export async function enqueueTask(
   // upload_id 优先：发布机的 DeepSeek 直接读原始文件
   const filePath = body.upload_id ? resolveUpload(body.upload_id as string) : null;
 
-  const taskId = randomUUID();
+  const taskId = body.request_id || randomUUID();
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(taskId)) throw new ApiError('request_id 必须为 UUID');
+  const existing = await store.get(taskId);
+  if (existing) {
+    if (existing.channel !== body.channel || existing.title !== body.title || existing.submit !== (body.submit === true)) throw new ApiError('入队请求标识已用于其他任务');
+    return { task_id: taskId, status: existing.status };
+  }
   await store.enqueue({
     task_id: taskId,
     title: (body.title as string).trim(),
@@ -44,12 +51,21 @@ export async function enqueueTask(
     file_path: filePath,
     now,
   });
-
-  return { task_id: taskId, status: 'pending' as const };
+  const saved = await store.get(taskId);
+  if (!saved || saved.channel !== (body.channel as string).trim() || saved.title !== (body.title as string).trim() || saved.submit !== (body.submit === true)) {
+    throw new ApiError('入队请求标识已用于其他任务');
+  }
+  return { task_id: taskId, status: saved.status };
 }
 
 export async function taskQueue(store: TaskStore) {
   return store.queue();
+}
+
+export async function moveTask(store: TaskStore, body: PublishAction['task.reorder']['req']) {
+  const taskId = requiredText(body?.task_id);
+  if (!['up', 'down', 'top'].includes(body?.direction)) throw new ApiError('队列调整方向无效');
+  return store.movePending(taskId, body.direction, body.neighbor_id);
 }
 
 export async function listTasks(store: TaskStore, body: ListBody | undefined) {
@@ -81,6 +97,6 @@ export async function removeTask(store: TaskStore, body: TaskId | undefined) {
   const info = await store.get(taskId);
   if (!info) throw new ApiError('任务不存在');
   if (info.status === 'running') throw new ApiError('任务正在执行');
-  await store.remove(taskId);
+  if (!(await store.remove(taskId))) throw new ApiError('任务已开始或已完成，不能取消，请刷新');
   return 'ok' as const;
 }

@@ -6,7 +6,10 @@ import { withLoginLock } from '@/hooks/channel-login/activity.js';
 import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
-import { ensureAccountBrowser } from '@/hooks/customer-content/harness/browser-account.js';
+import {
+  ensureAccountBrowser,
+  releaseAccountBrowser,
+} from '@/hooks/customer-content/harness/browser-account.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
 
 import type { LoginHarnessRequest } from '@/hooks/customer-content/harness/run-task.js';
@@ -75,20 +78,31 @@ export async function checkAccount(
       throw new ApiError('账号正在登录会话中，请先完成或取消登录');
     const request = checkLoginRequest(account);
     await store.markLoginPending(accountId);
-    const { endpoint } = await ensureAccountBrowser(store, accountId, request.login_url);
-    const result = await runLoginHarness(endpoint, request);
-    const check = interpretLoginHarnessResult(result, account.login_identity) satisfies LoginCheckResult;
-    await store.applyLoginCheck(accountId, check);
-    mkdirSync(DIRS.TEMP, { recursive: true });
-    if (result.qr_image) {
-      writeFileSync(qrImagePath(accountId), Buffer.from(result.qr_image, 'base64'));
-    } else {
-      rmSync(qrImagePath(accountId), { force: true });
+    try {
+      const { endpoint } = await ensureAccountBrowser(store, accountId, request.login_url);
+      const result = await runLoginHarness(endpoint, request);
+      const check = interpretLoginHarnessResult(result, account.login_identity) satisfies LoginCheckResult;
+      await store.applyLoginCheck(accountId, check);
+      mkdirSync(DIRS.TEMP, { recursive: true });
+      if (result.qr_image) {
+        writeFileSync(qrImagePath(accountId), Buffer.from(result.qr_image, 'base64'));
+      } else {
+        rmSync(qrImagePath(accountId), { force: true });
+      }
+      return {
+        ...check,
+        qr_image: result.qr_image,
+        login_instructions: request.login_steps,
+      };
+    } finally {
+      try {
+        await releaseAccountBrowser(store, accountId);
+      } catch (error) {
+        console.error(
+          'close account browser failed',
+          error instanceof Error ? error.message : 'unknown error',
+        );
+      }
     }
-    return {
-      ...check,
-      qr_image: result.qr_image,
-      login_instructions: request.login_steps,
-    };
   });
 }

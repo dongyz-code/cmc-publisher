@@ -365,6 +365,8 @@ async function runMigrations(db: PostgreSql) {
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS summary TEXT`);
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS cover TEXT`);
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS file_path TEXT`);
+  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS queue_order INTEGER`);
+  await db.query(`UPDATE ${TASK} t SET queue_order = s.position FROM (SELECT task_id, ROW_NUMBER() OVER (ORDER BY queued_at, create_timestamp, task_id) AS position FROM ${TASK}) s WHERE t.task_id = s.task_id AND t.queue_order IS NULL`);
 }
 
 export class TaskStore {
@@ -784,15 +786,18 @@ export class TaskStore {
 
   async enqueue(input: EnqueueInput) {
     const tagsJson = input.tags ? JSON.stringify(input.tags) : null;
-    await this.query(
+    await this.db.transactions(async (query: Query) => {
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
+      await query(
       `INSERT INTO ${TASK} (
         task_id, account_id, account_name,
         title, subtitle, channel, brand,
         content_html, content_text, tags, summary, cover, file_path,
         submit, status, url, error_message,
-        queued_at, create_timestamp, last_update_timestamp
+        queued_at, create_timestamp, last_update_timestamp, queue_order
       ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending',
-                NULL, NULL, ?, ?, ?)`,
+                NULL, NULL, ?, ?, ?, (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM ${TASK} WHERE status = 'pending'))
+        ON CONFLICT (task_id) DO NOTHING`,
       [
         input.task_id,
         input.title,
@@ -810,7 +815,8 @@ export class TaskStore {
         input.now,
         input.now,
       ],
-    );
+      );
+    });
   }
 
   async get(taskId: string): Promise<PublishTaskInfo | undefined> {
@@ -873,7 +879,7 @@ export class TaskStore {
     );
     const pending = await this.query<TaskRow>(
       `SELECT * FROM ${TASK} WHERE status = 'pending'
-       ORDER BY queued_at ASC, task_id ASC`,
+       ORDER BY queue_order ASC, queued_at ASC, task_id ASC`,
     );
     return {
       running: running.map(toListItem),
@@ -891,6 +897,26 @@ export class TaskStore {
     return rows.length === 1;
   }
 
+  async movePending(taskId: string, direction: 'up' | 'down' | 'top', neighborId?: string) {
+    await this.db.transactions(async (query: Query) => {
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
+      const rows = await query<{ task_id: string }>(
+        `SELECT task_id FROM ${TASK} WHERE status = 'pending'
+         ORDER BY queue_order ASC, queued_at ASC, task_id ASC FOR UPDATE`,
+      );
+      const index = rows.findIndex((row) => row.task_id === taskId);
+      if (index < 0) throw new Error('任务已开始或已结束，请刷新队列');
+      const target = direction === 'top' ? 0 : direction === 'up' ? Math.max(0, index - 1) : Math.min(rows.length - 1, index + 1);
+      if (neighborId && rows[target]?.task_id !== neighborId) throw new Error('队列顺序已变化，请刷新后调整');
+      const [row] = rows.splice(index, 1);
+      rows.splice(target, 0, row!);
+      for (const [position, item] of rows.entries()) {
+        await query(`UPDATE ${TASK} SET queue_order = ? WHERE task_id = ? AND status = 'pending'`, [position + 1, item.task_id]);
+      }
+    });
+    return this.queue();
+  }
+
   /**
    * 从 pending 里取一条可以立刻执行的任务并锁定为 running。
    * 百家号任务直接 claim（无需账号），其余渠道需满足账号条件。
@@ -898,11 +924,12 @@ export class TaskStore {
    */
   async claimNext(): Promise<PublishTaskInfo | undefined> {
     return this.db.transactions(async (query: Query) => {
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
       // 取最多 20 条 pending，按入队时间升序
       const tasks = await query<TaskRow>(
         `SELECT * FROM ${TASK}
          WHERE status = 'pending'
-         ORDER BY queued_at ASC, task_id ASC
+         ORDER BY queue_order ASC, queued_at ASC, task_id ASC
          LIMIT 20
          FOR UPDATE SKIP LOCKED`,
       );

@@ -7,6 +7,7 @@ import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import {
   ensureAccountBrowser,
   findAccountBrowser,
+  releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
 
@@ -93,7 +94,18 @@ async function save(
   if (!(await store.updateLoginSession(updated, current.version))) {
     throw new ApiError('登录状态已变化，请刷新后继续');
   }
-  return (await store.getLoginSession(current.account_id))!;
+  const stored = (await store.getLoginSession(current.account_id))!;
+  if (TERMINAL.has(stored.status)) {
+    try {
+      await releaseAccountBrowser(store, stored.account_id);
+    } catch (error) {
+      console.error(
+        'close account browser failed',
+        error instanceof Error ? error.message : 'unknown error',
+      );
+    }
+  }
+  return stored;
 }
 
 async function recover(store: TaskStore, current: LoginSessionRecord) {

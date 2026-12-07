@@ -4,8 +4,7 @@ import { assertLoginIdle } from '@/hooks/channel-login/activity.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
   ensureAccountBrowser,
-  findAccountBrowser,
-  closeAccountBrowser,
+  releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import {
   isUniqueViolation,
@@ -141,8 +140,7 @@ export async function removeAccount(
     throw new ApiError('账号登录会话进行中，请先取消登录');
   if (await store.hasRunningTask(accountId))
     throw new ApiError('账号仍有正在执行的任务');
-  const instance = await findAccountBrowser(accountId);
-  closeAccountBrowser(instance?.pid ?? null);
+  await releaseAccountBrowser(store, accountId);
   await store.removeAccount(accountId);
   return 'ok' as const;
 }
@@ -177,8 +175,6 @@ export async function closeAccount(
   if (await store.hasActiveLoginSession(accountId))
     throw new ApiError('账号登录会话进行中，请先取消登录');
   if (await store.hasRunningTask(accountId)) throw new ApiError('任务正在执行');
-  const instance = await findAccountBrowser(accountId);
-  closeAccountBrowser(instance?.pid ?? null);
-  await store.markBrowserClosed(accountId);
+  await releaseAccountBrowser(store, accountId);
   return 'ok' as const;
 }

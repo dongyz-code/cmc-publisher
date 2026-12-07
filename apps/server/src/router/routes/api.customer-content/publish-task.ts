@@ -47,6 +47,7 @@ export default routeAPIHelper({
     };
 
     const body = {
+      request_id: field('request_id') || undefined,
       channel: field('channel'),
       title: field('title'),
       brand: field('brand') || undefined,

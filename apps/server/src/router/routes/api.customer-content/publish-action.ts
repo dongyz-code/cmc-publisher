@@ -20,6 +20,7 @@ import { exportAccounts, exportTasks } from '@/hooks/customer-content/export.js'
 import {
   enqueueTask,
   listTasks,
+  moveTask,
   removeTask,
   taskDetail,
   taskQueue,
@@ -91,6 +92,9 @@ function createHandler(store: TaskStore) {
     },
     async 'task.queue'() {
       return { 'task.queue': await taskQueue(store) };
+    },
+    async 'task.reorder'({ body }: HandlerInput<'task.reorder'>) {
+      return { 'task.reorder': await moveTask(store, body) };
     },
     async 'task.list'({ body }: HandlerInput<'task.list'>) {
       return { 'task.list': await listTasks(store, body) };

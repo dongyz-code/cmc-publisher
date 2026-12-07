@@ -220,6 +220,7 @@ export const models = {
         noNull: false,
         index: true,
       }),
+      queue_order: BASE.int4({ comment: '待发布队列顺序', noNull: false }),
       create_timestamp: BASE.timestamp({ comment: '创建时间', index: true }),
       last_update_timestamp: BASE.timestamp({ comment: '最后更新时间' }),
     },
