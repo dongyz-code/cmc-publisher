@@ -60,7 +60,7 @@ const loginResultSchema = {
     account_identity: nullableString,
     account_options: { type: 'array', items: { type: 'string' } },
     qr_image_file: { oneOf: [{ type: 'string', enum: ['qr.png'] }, { type: 'null' }] },
-    next_action: { type: 'string', enum: ['none', 'provide_password', 'provide_phone', 'provide_code', 'scan_qr', 'confirm_on_phone', 'select_account', 'unsupported_challenge'] },
+    next_action: { type: 'string', enum: ['none', 'provide_password', 'provide_phone', 'provide_code', 'scan_qr', 'confirm_on_phone', 'select_account', 'solve_captcha', 'unsupported_challenge'] },
   },
 };
 

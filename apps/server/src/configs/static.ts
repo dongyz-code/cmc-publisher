@@ -1,3 +1,6 @@
+/** 服务监听地址。0.0.0.0 接受其他机器访问；账号浏览器调试口仍只绑定 127.0.0.1。 */
+export const HOST = process.env.PUBLISHER_HOST || '0.0.0.0';
+
 /** 服务端口 */
 export const PORT = Number(process.env.PORT || 3090);
 

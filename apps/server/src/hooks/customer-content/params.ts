@@ -1,5 +1,5 @@
 import { ApiError } from '@/configs/error.js';
-import { ALLOWED_CHANNELS } from '@/store/tasks.js';
+import { ALLOWED_CHANNELS, canonicalChannel } from '@/store/tasks.js';
 
 import type { LoginStatus, PublishTaskStatus } from '@repo/types';
 
@@ -67,7 +67,7 @@ export function validateEnqueue(body: {
   tags?: unknown;
   cover?: unknown;
 }) {
-  const channel = requiredText(body.channel);
+  const channel = canonicalChannel(requiredText(body.channel));
   if (!ALLOWED_CHANNELS.has(channel)) {
     throw new ApiError(`不支持的渠道：${channel}`);
   }

@@ -1,6 +1,7 @@
 import { baijiahao } from './baijiahao.js';
 import { douyin } from './douyin.js';
-import { kepu, site } from './site.js';
+import { canonicalChannel } from '@/store/tasks.js';
+import { site } from './site.js';
 import { sohu } from './sohu.js';
 import { toutiao } from './toutiao.js';
 import { wechat } from './wechat.js';
@@ -14,14 +15,13 @@ const channels: ChannelPrompt[] = [
   baijiahao,
   wechat,
   site,
-  kepu,
 ];
 
 const byName = new Map(channels.map((item) => [item.channel, item]));
 
 export function getChannelPrompt(channel: string): ChannelPrompt {
   return (
-    byName.get(channel) ?? {
+    byName.get(canonicalChannel(channel)) ?? {
       channel,
       publishMode: 'disabled',
       disabledReason: '没有这个渠道的发布规则',

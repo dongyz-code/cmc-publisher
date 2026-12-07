@@ -16,6 +16,7 @@ import {
 } from '@/hooks/customer-content/params.js';
 
 import type { PublishAction } from '@repo/types';
+import { canonicalChannel } from '@/store/tasks.js';
 import type { TaskStore } from '@/store/tasks.js';
 
 type AccountCreate = PublishAction['account.create']['req'];
@@ -29,7 +30,7 @@ export async function createAccount(
   now: Date,
 ) {
   const name = requiredText(body?.name);
-  const channel = requiredText(body?.channel);
+  const channel = canonicalChannel(requiredText(body?.channel));
   const dailyQuota = parseDailyQuota(body?.daily_quota);
   const accountId = randomUUID();
   try {

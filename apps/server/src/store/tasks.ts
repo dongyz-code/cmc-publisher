@@ -31,13 +31,26 @@ export const CHANNEL_DAILY_LIMIT: Record<string, number | null> = {
   今日头条: 20,
   抖音: 10,
   自有站: null,
-  科普站: null,
   微信公众号: null,
   百家号: 0,
 };
 
 /** 本服务接受入队的渠道白名单。 */
 export const ALLOWED_CHANNELS = new Set(Object.keys(CHANNEL_DAILY_LIMIT));
+
+/** 科普站是自有站的旧名称，账号、任务和额度都按自有站处理。 */
+export function canonicalChannel(channel: string) {
+  const name = channel.trim();
+  return name === '科普站' ? '自有站' : name;
+}
+
+export function isOwnedSite(channel: string) {
+  return canonicalChannel(channel) === '自有站';
+}
+
+export function channelGroup(channel: string) {
+  return isOwnedSite(channel) ? ['自有站', '科普站'] : [canonicalChannel(channel)];
+}
 
 /** 北京时间（UTC+8）当天零点的 UTC 时刻。 */
 export function beijingDayStart(now = new Date()): Date {
@@ -219,7 +232,7 @@ function toAccount(row: AccountRow): PublishAccount {
   return {
     account_id: row.account_id,
     name: row.name,
-    channel: row.channel,
+    channel: canonicalChannel(row.channel),
     login_url: row.login_url,
     login_identity: row.login_identity ?? null,
     login_status: row.login_status ?? 'unknown',
@@ -240,7 +253,7 @@ function toInfo(row: TaskRow): PublishTaskInfo {
     account_name: row.account_name ?? null,
     title: row.title,
     subtitle: row.subtitle ?? null,
-    channel: row.channel,
+    channel: canonicalChannel(row.channel),
     brand: row.brand,
     content_html: row.content_html,
     content_text: row.content_text ?? '',
@@ -591,8 +604,9 @@ export class TaskStore {
     const where: string[] = [];
     const params: unknown[] = [];
     if (query.channel) {
-      where.push('channel = ?');
-      params.push(query.channel);
+      const names = channelGroup(query.channel);
+      where.push(`channel IN (${names.map(() => '?').join(', ')})`);
+      params.push(...names);
     }
     if (query.name) {
       where.push(`name LIKE ? ESCAPE '\\'`);
@@ -841,8 +855,9 @@ export class TaskStore {
       params.push(query.account_id);
     }
     if (query.channel) {
-      where.push('channel = ?');
-      params.push(query.channel);
+      const names = channelGroup(query.channel);
+      where.push(`channel IN (${names.map(() => '?').join(', ')})`);
+      params.push(...names);
     }
     if (query.brand) {
       where.push('brand = ?');
@@ -955,14 +970,16 @@ export class TaskStore {
         }
 
         // 渠道默认额度（null=无限制，0=跳过渠道，正数=上限）
-        const channelDefault = CHANNEL_DAILY_LIMIT[task.channel] ?? null;
+        const channelName = canonicalChannel(task.channel);
+        const channelDefault = CHANNEL_DAILY_LIMIT[channelName] ?? null;
+        const accountChannels = channelGroup(task.channel);
 
         // effective_quota = COALESCE(a.daily_quota, channelDefault)
         // 账号级 0 表示暂停，渠道级 0 也同样跳过
         // 额度非空时才做计数检查：count(success today) < effective_quota
         //
         const acctParams: unknown[] = [
-          task.channel,
+          ...accountChannels,
           todayStart,
           channelDefault,
           channelDefault,
@@ -973,7 +990,7 @@ export class TaskStore {
         const accts = await query<{ account_id: string; name: string }>(
           `SELECT a.account_id, a.name
            FROM ${ACCOUNT} a
-           WHERE a.channel = ?
+           WHERE a.channel IN (${accountChannels.map(() => '?').join(', ')})
              AND a.login_status = 'ready'
              AND (a.quota_blocked_at IS NULL OR a.quota_blocked_at < ?)
              AND NOT EXISTS (
@@ -1057,7 +1074,7 @@ export class TaskStore {
     return rows.map((row) => ({
       account_id: row.account_id,
       name: row.name,
-      channel: row.channel,
+      channel: canonicalChannel(row.channel),
       login_identity: row.login_identity ?? null,
       login_status: row.login_status ?? 'unknown',
       login_block: row.login_block ?? null,
@@ -1075,7 +1092,7 @@ export class TaskStore {
     );
     return rows.map((row) => ({
       task_id: row.task_id,
-      channel: row.channel,
+      channel: canonicalChannel(row.channel),
       brand: row.brand,
       title: row.title,
       account_id: row.account_id ?? null,

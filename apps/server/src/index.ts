@@ -5,7 +5,7 @@ import { buildApp } from './app.js';
 import { dataDir } from './configs/dirs.js';
 import { ROOT } from './configs/env.js';
 import { addSchedule, serverInit } from './configs/schedule.js';
-import { PORT } from './configs/static.js';
+import { HOST, PORT } from './configs/static.js';
 import { logSection, prefixMap } from './configs/utils.js';
 import { tableHealthCheck, tableInit } from './database/index.js';
 import { closeIdleAccountBrowsers } from './hooks/customer-content/harness/browser-account.js';
@@ -29,6 +29,6 @@ const app = buildApp({
   runner: process.env.PUBLISHER_RUNNER !== '0',
 });
 
-await app.listen({ host: '127.0.0.1', port: PORT });
+await app.listen({ host: HOST, port: PORT });
 addSchedule();
-console.log(`\nhttp://127.0.0.1:${PORT}/`);
+console.log(`\nhttp://${HOST}:${PORT}/`);

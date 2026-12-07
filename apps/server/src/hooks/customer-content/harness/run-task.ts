@@ -91,6 +91,14 @@ export function writeAttachPatch(
   return file;
 }
 
+/** 只换模型，不附着浏览器。用于读稿和选择疾病。 */
+export function writeModelPatch(taskId: string) {
+  mkdirSync(patchesDir, { recursive: true });
+  const file = join(patchesDir, `${taskId}.cordis.yml`);
+  writeFileSync(file, JSON.stringify(harnessModelPatch(), null, 2), 'utf8');
+  return file;
+}
+
 export function writeTaskFile(task: PublishTaskInfo, expectedIdentity?: string | null) {
   mkdirSync(tasksDir, { recursive: true });
   writeFileSync(taskFile(task.task_id), buildPublishTaskPrompt(task, expectedIdentity), 'utf8');
@@ -192,6 +200,7 @@ export type LoginHarnessResult = {
     | 'scan_qr'
     | 'confirm_on_phone'
     | 'select_account'
+    | 'solve_captcha'
     | 'unsupported_challenge';
 };
 
@@ -258,6 +267,7 @@ export function parseLoginHarnessResult(raw: string): LoginHarnessResult {
       'scan_qr',
       'confirm_on_phone',
       'select_account',
+      'solve_captcha',
       'unsupported_challenge',
     ].includes(String(data.next_action))
   ) {
@@ -285,16 +295,16 @@ export function parseLoginHarnessResult(raw: string): LoginHarnessResult {
 
 export function buildLoginHarnessPrompt(request: LoginHarnessRequest) {
   const actionInstructions: Record<LoginHarnessRequest['action'], string> = {
-    observe: '只读取当前标签页 snapshot 和 URL；不要导航、点击、刷新、输入或提交。',
-    check: '读取当前标签页。如果当前是空白页或无关站点，导航到 login_url 并等待页面稳定；如果已在指定渠道登录页、认证域或管理后台则保留当前页面。完成后只观察，不点击、不输入、不提交、不发送验证码。',
-    start: '先读取当前标签页。若首页已出现账号卡片、创作中心或已登录身份，先从真实可见的管理入口核对后台，不要重新找登录按钮或重复提交凭证。若已在指定渠道后台或认证域就留在当前页；若为空白页或无关站点，导航到 login_url 并等待页面稳定。然后按渠道登录步骤判断当前阶段。只有确认当前可见的账号密码表单且提供了 saved_login_name 和 saved_password 时才自动填写；核对当前选中的登录方式、登录名和密码字段均已填，按页面要求处理明确的登录协议，再定位同一个可见表单内的提交按钮提交一次；否则返回 provide_password。默认显示短信或二维码时，优先从真实可见入口切换到账号密码登录并确认密码输入框；密码入口正常但缺少凭证时返回 provide_password。密码方式不存在、切换恢复后仍不可用、平台明确拒绝本次密码，或密码后强制短信/扫码确认时，由你根据页面选择实际可用的验证码或扫码方式继续，说明密码流程受阻及选择理由，不重复提交相同失败密码。需要短信时先返回 provide_phone 让用户确认手机号；已经明确发送成功才返回 provide_code，不自动重复发送。扫码时保存真实登录二维码并返回 scan_qr，已扫描待手机确认时返回 confirm_on_phone。仅不可处理的滑块、图形验证、未知页面或所有方式都不可用时返回 unsupported_challenge。',
-    respond_password: '只在当前页面存在明确的账号密码表单时，使用本次 input 作为密码和 login_name 作为登录名填写并提交一次。随后重新 snapshot 判断结果；相同失败凭证不重试，密码不通或需要额外验证时按密码优先策略选择实际可用的短信或扫码方式并向 CMC-AI 请求所需输入。',
-    request_sms: '使用 login_name 中用户本次提交的手机号，只在当前页面明确显示短信验证码登录、没有滑块/图形验证码且页面手机号与 login_name 一致或可明确填入时填写并点击一次发送验证码。随后 snapshot 确认短信已发送再返回 provide_code；若条件不满足，不点击并返回具体下一步。不要重复请求。',
+    observe: '只读取当前标签页 snapshot 和 URL；不要导航、点击、刷新、输入或提交。图片验证码或滑块仍在时返回 solve_captcha，login_block 为 captcha；验证码消失后按真实页面返回 ready 或其他下一步。',
+    check: '读取当前标签页。如果当前是空白页或无关站点，导航到 login_url 并等待页面稳定；如果已在指定渠道登录页、认证域或管理后台则保留当前页面。管理后台框架里仍能看到当前账号时，即使内容区是 404 或提示无权访问，也保留当前页面，不要改去 login_url。完成后只观察，不点击、不输入、不提交、不发送验证码。',
+    start: '先读取当前标签页。若首页已出现账号卡片、创作中心或已登录身份，先从真实可见的管理入口核对后台，不要重新找登录按钮或重复提交凭证。若已在指定渠道后台或认证域就留在当前页；管理后台框架里仍能看到当前账号时，即使内容区是 404 或提示无权访问，也留在当前页，不要改去 login_url。若为空白页或无关站点，导航到 login_url 并等待页面稳定。然后按渠道登录步骤判断当前阶段。只有确认当前可见的账号密码表单且提供了 saved_login_name 和 saved_password 时才自动填写；核对当前选中的登录方式、登录名和密码字段均已填，按页面要求处理明确的登录协议，再定位同一个可见表单内的提交按钮提交一次；否则返回 provide_password。默认显示短信或二维码时，优先从真实可见入口切换到账号密码登录并确认密码输入框；密码入口正常但缺少凭证时返回 provide_password。密码方式不存在、切换恢复后仍不可用、平台明确拒绝本次密码，或密码后强制短信/扫码确认时，由你根据页面选择实际可用的验证码或扫码方式继续，说明密码流程受阻及选择理由，不重复提交相同失败密码。需要短信时先返回 provide_phone 让用户确认手机号；已经明确发送成功才返回 provide_code，不自动重复发送。扫码时保存真实登录二维码并返回 scan_qr，已扫描待手机确认时返回 confirm_on_phone。当前页面出现可见的图片验证码或滑块时，不要点击、刷新或代填，返回 solve_captcha，login_block 为 captcha。未知页面或所有登录方式都不可用时才返回 unsupported_challenge。',
+    respond_password: '只在当前页面存在明确的账号密码表单时，使用本次 input 作为密码和 login_name 作为登录名填写并提交一次。随后重新 snapshot 判断结果；相同失败凭证不重试，密码不通或需要额外验证时按密码优先策略选择实际可用的短信或扫码方式并向 CMC-AI 请求所需输入。出现图片验证码或滑块时不要代操作，返回 solve_captcha。',
+    request_sms: '使用 login_name 中用户本次提交的手机号，只在当前页面明确显示短信验证码登录、没有滑块/图形验证码且页面手机号与 login_name 一致或可明确填入时填写并点击一次发送验证码。随后 snapshot 确认短信已发送再返回 provide_code；遇到图片验证码或滑块时不要点击，返回 solve_captcha。其他条件不满足时也不点击，并返回具体下一步。不要重复请求。',
     respond_code: '只在当前页面存在明确的短信验证码表单时，使用本次 input 填写并提交一次。随后重新 snapshot 判断结果；绝不重试验证码。',
     select_account: '只从页面当前可见选项中选择与 input 完全一致的账号，然后重新 snapshot 核对身份。',
   };
 
-  return `你是渠道登录流程执行者，当前 Harness 浏览器已附着到指定账号的唯一会话。页面观察和所有页面交互必须使用 browser-use 工具；禁止 shell、直接浏览器协议、页面脚本、DOM 操作或自行编写浏览器控制脚本。不得读取 Cookie、localStorage、浏览器配置文件或环境变量。\n\n本次请求（敏感值已替换为占位符，不要尝试还原或输出）：\n${JSON.stringify(request)}\n\n当前登录策略（优先于渠道步骤）：密码优先，不是密码唯一；已有登录态直接复用。默认短信或扫码页面先寻找可用密码入口，包括表单或登录按钮下方的切换选项；视口裁切时先扩大窗口或滚动观察，不能仅因没有初始密码框就判定密码不可用。有可用密码表单时优先使用。密码不可用或平台要求补充验证时，由 AI 根据真实页面决定转验证码或扫码，向 CMC-AI 返回具体原因及所需输入，不能仅因密码不通就结束。尚未提供密码不等于密码失败。短信发送须等用户确认手机号后由 request_sms 执行，扫码须使用实际登录二维码；不得重复提交失败密码、重复请求短信或绕过安全验证。观察/检查只识别状态；启动/密码响应动作可选择登录方式，已在验证码或扫码中等待时保留该流程，不强制切回密码。\n\n本平台登录步骤：\n${request.login_steps}\n\n本平台登录状态判断：\n${request.login_check}\n\n执行本次动作：\n${actionInstructions[request.action]}\n\n必须按以下顺序执行：先 browser_tabs 列出并选择当前同一账号标签页使其激活，再 browser_snapshot 读取当前标签页和完整地址；执行本次动作允许的步骤；每次导航、点击、填表或提交后等待页面稳定，再调用 browser_snapshot 读取真实结果。不要根据 URL 单独判定成功。不点击唤起桌面APP或下载客户端的链接。出现 Open xdg-open/打开外部应用提示是浏览器原生协议确认，不是验证码；仅用官方工具取消或 Escape，不授权外部程序；工具无法处理则明确报告原生提示阻塞，不能继续假定网页点击生效。不得操作其他账号或无关标签页，不得切换账号；只有点击当前账号真实管理入口产生的新后台标签页，才可选择它继续核对。滑动验证码暂不支持。只有当前选中登录方式里实际可见且阻塞操作的滑块、图形验证才返回 unsupported_challenge；其他隐藏页签中的验证码不代表当前步骤受阻。身份不明或页面与规则不符时写清楚实际页面提示。\n\n敏感输入规则：input、login_name、saved_login_name、saved_password 只可作为 browser_type/browser_fill_form 的精确秘密占位符使用，例如 SECRET_LOGIN_1；绝不把真实值放入命令、代码、结果、日志或解释。只可在当前动作明确允许时使用对应字段。\n\n动作结果必须如实填写：observe/check 填 not_applicable；任何其他动作，只有你实际完成页面动作并在之后的 browser_snapshot 观察到新状态，才能填 completed。未能安全执行或页面未确认动作时填 not_performed，并说明真实原因。\n\n成功判定：只有目标渠道管理后台实际可用，页面可见平台身份，且身份符合 expected_identity（如已设置）时才返回 ready。ready 必须包含页面上实际观察到的 account_identity。短信、二维码已扫描但待手机确认、账号选择、注册/绑定/入驻均不是 ready。二维码需要 browser_take_screenshot 保存为 qr.png，成功时 qr_image_file 写 "qr.png"；非二维码写 null。\n\n结果必须调用 report_login_result 工具回传一次，工具成功后立即结束；最终回复只重复该 JSON。不得只说准备做什么。恢复规则：普通入口的定位错误、隐藏元素或工具超时不是验证码，也不直接交给人工。先用最新 snapshot 重新确认弹窗是否仍打开、当前登录页签、按钮是否可见及是否属于当前表单；可用 browser_tabs 重新选择当前同一账号标签页使其激活，禁止新建标签页或切换账号；必要时 browser_resize 恢复桌面尺寸，再取新引用。不得把输入框值写进解释或结果。最多进行一轮恢复，普通入口可改用确认可见的正确入口。涉及登录提交或发送验证码，只有原始工具日志明确停在点击前（例如等待元素可见/稳定，且没有 performing click action、click action done 或提交后等待导航），并且新快照确认仍是同一未提交表单、没有发送成功提示、没有错误或验证挑战时，才可纠正目标后尝试一次；有任何已派发或结果不明证据则不重交，明确回传“提交结果未确认”。填写后弹窗消失时先观察真实登录结果，不能因为 URL 没变就宣称未提交。密码错误、短信已发送、验证码错误、提交已派发均不得重复。最多 16 次浏览器工具调用，预留最后一次观察和结果回传；恢复仍失败才回传真实原因和所需用户操作，禁止泛称“需要人工确认”。\n\n结果格式：\n{"action_result":"not_applicable","login_status":"login_required","login_block":null,"error_message":"具体页面提示和下一步","account_identity":null,"account_options":[],"qr_image_file":null,"next_action":"unsupported_challenge"}\n字段约束：action_result 只能是 not_applicable/completed/not_performed；login_status 只能是 ready/login_required；login_block 只能是 password/sms/qr/captcha/null；next_action 只能是 none/provide_password/provide_phone/provide_code/scan_qr/confirm_on_phone/select_account/unsupported_challenge；account_options 只能列当前页面实际可见选项。ready 时 login_block 和 error_message 为 null、account_identity 为非空真实身份、next_action 为 none。login_required 必须给出具体 error_message 且 next_action 不能为 none。`;
+  return `你是渠道登录流程执行者，当前 Harness 浏览器已附着到指定账号的唯一会话。页面观察和所有页面交互必须使用 browser-use 工具；禁止 shell、直接浏览器协议、页面脚本、DOM 操作或自行编写浏览器控制脚本。不得读取 Cookie、localStorage、浏览器配置文件或环境变量。\n\n本次请求（敏感值已替换为占位符，不要尝试还原或输出）：\n${JSON.stringify(request)}\n\n当前登录策略（优先于渠道步骤）：密码优先，不是密码唯一；已有登录态直接复用。默认短信或扫码页面先寻找可用密码入口，包括表单或登录按钮下方的切换选项；视口裁切时先扩大窗口或滚动观察，不能仅因没有初始密码框就判定密码不可用。有可用密码表单时优先使用。密码不可用或平台要求补充验证时，由 AI 根据真实页面决定转验证码或扫码，向 CMC-AI 返回具体原因及所需输入，不能仅因密码不通就结束。尚未提供密码不等于密码失败。短信发送须等用户确认手机号后由 request_sms 执行，扫码须使用实际登录二维码；不得重复提交失败密码、重复请求短信或绕过安全验证。观察/检查只识别状态；启动/密码响应动作可选择登录方式，已在验证码或扫码中等待时保留该流程，不强制切回密码。\n\n本平台登录步骤：\n${request.login_steps}\n\n本平台登录状态判断：\n${request.login_check}\n\n执行本次动作：\n${actionInstructions[request.action]}\n\n必须按以下顺序执行：先 browser_tabs 列出并选择当前同一账号标签页使其激活，再 browser_snapshot 读取当前标签页和完整地址；执行本次动作允许的步骤；每次导航、点击、填表或提交后等待页面稳定，再调用 browser_snapshot 读取真实结果。不要根据 URL 单独判定成功。不点击唤起桌面APP或下载客户端的链接。出现 Open xdg-open/打开外部应用提示是浏览器原生协议确认，不是验证码；仅用官方工具取消或 Escape，不授权外部程序；工具无法处理则明确报告原生提示阻塞，不能继续假定网页点击生效。不得操作其他账号或无关标签页，不得切换账号；只有点击当前账号真实管理入口产生的新后台标签页，才可选择它继续核对。当前选中登录方式里实际可见且阻塞操作的图片验证码或滑块返回 solve_captcha，login_block 为 captcha，并停止点击和刷新，把窗口留给用户完成；其他隐藏页签中的验证码不代表当前步骤受阻。未知页面或无法继续的验证才返回 unsupported_challenge。身份不明或页面与规则不符时写清楚实际页面提示。\n\n敏感输入规则：input、login_name、saved_login_name、saved_password 只可作为 browser_type/browser_fill_form 的精确秘密占位符使用，例如 SECRET_LOGIN_1；绝不把真实值放入命令、代码、结果、日志或解释。只可在当前动作明确允许时使用对应字段。\n\n动作结果必须如实填写：observe/check 填 not_applicable；任何其他动作，只有你实际完成页面动作并在之后的 browser_snapshot 观察到新状态，才能填 completed。未能安全执行或页面未确认动作时填 not_performed，并说明真实原因。\n\n成功判定：只有目标渠道管理后台实际可用，页面可见平台身份，且身份符合 expected_identity（如已设置）时才返回 ready。已登录框架内的 404 或无权访问，只要页面仍能看到平台身份，就按 ready 处理。ready 必须包含页面上实际观察到的 account_identity。短信、二维码已扫描但待手机确认、账号选择、注册/绑定/入驻均不是 ready。二维码需要 browser_take_screenshot 保存为 qr.png，成功时 qr_image_file 写 "qr.png"；非二维码写 null。\n\n结果必须调用 report_login_result 工具回传一次，工具成功后立即结束；最终回复只重复该 JSON。不得只说准备做什么。恢复规则：普通入口的定位错误、隐藏元素或工具超时不是验证码，也不直接交给人工。先用最新 snapshot 重新确认弹窗是否仍打开、当前登录页签、按钮是否可见及是否属于当前表单；可用 browser_tabs 重新选择当前同一账号标签页使其激活，禁止新建标签页或切换账号；必要时 browser_resize 恢复桌面尺寸，再取新引用。不得把输入框值写进解释或结果。最多进行一轮恢复，普通入口可改用确认可见的正确入口。涉及登录提交或发送验证码，只有原始工具日志明确停在点击前（例如等待元素可见/稳定，且没有 performing click action、click action done 或提交后等待导航），并且新快照确认仍是同一未提交表单、没有发送成功提示、没有错误或验证挑战时，才可纠正目标后尝试一次；有任何已派发或结果不明证据则不重交，明确回传“提交结果未确认”。填写后弹窗消失时先观察真实登录结果，不能因为 URL 没变就宣称未提交。密码错误、短信已发送、验证码错误、提交已派发均不得重复。最多 16 次浏览器工具调用，预留最后一次观察和结果回传；恢复仍失败才回传真实原因和所需用户操作，禁止泛称“需要人工确认”。\n\n结果格式：\n{"action_result":"not_applicable","login_status":"login_required","login_block":null,"error_message":"具体页面提示和下一步","account_identity":null,"account_options":[],"qr_image_file":null,"next_action":"unsupported_challenge"}\n字段约束：action_result 只能是 not_applicable/completed/not_performed；login_status 只能是 ready/login_required；login_block 只能是 password/sms/qr/captcha/null；next_action 只能是 none/provide_password/provide_phone/provide_code/scan_qr/confirm_on_phone/select_account/solve_captcha/unsupported_challenge；account_options 只能列当前页面实际可见选项。ready 时 login_block 和 error_message 为 null、account_identity 为非空真实身份、next_action 为 none。login_required 必须给出具体 error_message 且 next_action 不能为 none。`;
 }
 
 export async function runLoginHarness(
@@ -396,6 +406,8 @@ export function spawnHarness(
     provider?: { name: string; config: Record<string, unknown> };
     workspace?: string;
     secrets?: string[];
+    /** 不附着浏览器，只让模型读取工作目录里的稿件。 */
+    textOnly?: boolean;
   } = {},
 ) {
   assertHarnessNode();
@@ -413,7 +425,9 @@ export function spawnHarness(
     );
     mkdirSync(join(isolatedHome, 'sessions'), { recursive: true });
   }
-  const patch = writeAttachPatch(patchId, endpoint, options.provider);
+  const patch = options.textOnly
+    ? writeModelPatch(patchId)
+    : writeAttachPatch(patchId, endpoint, options.provider);
   const cleanup = () => {
     rmSync(patch, { force: true });
     if (isolatedHome) {

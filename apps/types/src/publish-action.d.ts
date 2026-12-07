@@ -26,6 +26,7 @@ export type LoginStage =
   | 'request_code'
   | 'waiting_qr_scan'
   | 'waiting_phone_confirm'
+  | 'waiting_captcha'
   | 'select_account'
   | 'checking_identity'
   | 'unsupported_challenge'
@@ -43,6 +44,7 @@ export type LoginRequiredAction =
   | 'scan_qr'
   | 'confirm_on_phone'
   | 'select_account'
+  | 'solve_captcha'
   | 'unsupported_challenge';
 
 export type LoginSessionSnapshot = {

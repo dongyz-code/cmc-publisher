@@ -11,6 +11,7 @@ import {
   validateEnqueue,
 } from '@/hooks/customer-content/params.js';
 
+import { canonicalChannel } from '@/store/tasks.js';
 import type { TaskStore } from '@/store/tasks.js';
 import type { PublishAction } from '@repo/types';
 
@@ -29,18 +30,19 @@ export async function enqueueTask(
   // upload_id 优先：发布机的 DeepSeek 直接读原始文件
   const filePath = body.upload_id ? resolveUpload(body.upload_id as string) : null;
 
+  const channel = canonicalChannel(requiredText(body.channel));
   const taskId = body.request_id || randomUUID();
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(taskId)) throw new ApiError('request_id 必须为 UUID');
   const existing = await store.get(taskId);
   if (existing) {
-    if (existing.channel !== body.channel || existing.title !== body.title || existing.submit !== (body.submit === true)) throw new ApiError('入队请求标识已用于其他任务');
+    if (existing.channel !== channel || existing.title !== body.title || existing.submit !== (body.submit === true)) throw new ApiError('入队请求标识已用于其他任务');
     return { task_id: taskId, status: existing.status };
   }
   await store.enqueue({
     task_id: taskId,
     title: (body.title as string).trim(),
     subtitle: optionalTextOrNull(body.subtitle),
-    channel: (body.channel as string).trim(),
+    channel,
     brand: optionalText(body.brand) ?? '',
     content_html: filePath ? '' : (body.content_html as string ?? '').trim(),
     content_text: filePath ? filePath : (optionalTextOrNull(body.content_text) ?? ''),
@@ -52,7 +54,7 @@ export async function enqueueTask(
     now,
   });
   const saved = await store.get(taskId);
-  if (!saved || saved.channel !== (body.channel as string).trim() || saved.title !== (body.title as string).trim() || saved.submit !== (body.submit === true)) {
+  if (!saved || saved.channel !== channel || saved.title !== (body.title as string).trim() || saved.submit !== (body.submit === true)) {
     throw new ApiError('入队请求标识已用于其他任务');
   }
   return { task_id: taskId, status: saved.status };

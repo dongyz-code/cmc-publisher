@@ -1,10 +1,12 @@
 import { queueConcurrency } from '@/configs/static.js';
+import { isOwnedSite } from '@/store/tasks.js';
 import { holdAfterResult, holdIfNotReady } from '@/hooks/channel-login/hold.js';
 import {
   ensureAccountBrowser,
   releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
+import { publishOwnedSite } from '@/hooks/customer-content/channels/site-api.js';
 import { runPublishTask } from '@/hooks/customer-content/harness/run-task.js';
 
 import type { PublishAccount, PublishTaskInfo } from '@repo/types';
@@ -61,7 +63,21 @@ export async function runClaimedTask(
     return;
   }
 
+  let browserOpened = false;
   try {
+    if (isOwnedSite(task.channel)) {
+      const started = Date.now();
+      console.log(`[publish] ${task.task_id} start ${task.channel} ${task.title}`);
+      const result = await publishOwnedSite(store, task, account);
+      console.log(
+        `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
+      );
+      if (await holdAfterResult(store, task, account.account_id, result)) return;
+      await store.finish(task.task_id, result);
+      return;
+    }
+
+    browserOpened = true;
     const { endpoint } = await ensureAccountBrowser(
       store, account.account_id, account.login_url || channelRules.loginUrl,
     );
@@ -116,6 +132,7 @@ export async function runClaimedTask(
       remaining_quota: null,
     });
   } finally {
+    if (!browserOpened) return;
     try {
       await releaseAccountBrowser(store, account.account_id);
     } catch (error) {

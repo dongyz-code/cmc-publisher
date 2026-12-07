@@ -47,6 +47,7 @@ function actionFor(session: LoginSessionRecord): LoginRequiredAction {
     case 'request_code': return 'provide_code';
     case 'waiting_qr_scan': return 'scan_qr';
     case 'waiting_phone_confirm': return 'confirm_on_phone';
+    case 'waiting_captcha': return 'solve_captcha';
     case 'select_account': return 'select_account';
     case 'unsupported_challenge': return 'unsupported_challenge';
     default: return 'none';
@@ -248,10 +249,16 @@ async function transitionFromHarness(
   const check = interpretLoginHarnessResult(result, account.login_identity);
   await store.applyLoginCheck(account.account_id, check);
 
+  const nextAction =
+    result.next_action === 'unsupported_challenge' && result.login_block === 'captcha'
+      ? 'solve_captcha'
+      : result.next_action;
+
   if (
     check.login_status !== 'ready' &&
     !['observe', 'check'].includes(action) &&
     result.action_result !== 'completed' &&
+    nextAction !== 'solve_captcha' &&
     !(action === 'start' && (
       result.action_result === 'not_applicable' ||
       ['provide_password', 'provide_phone', 'scan_qr', 'confirm_on_phone', 'select_account', 'unsupported_challenge'].includes(result.next_action)
@@ -299,11 +306,12 @@ async function transitionFromHarness(
     scan_qr: { stage: 'waiting_qr_scan', block: 'qr', message: `请使用${scanApp(account.channel) ?? '平台 App'}扫描下方登录二维码` },
     confirm_on_phone: { stage: 'waiting_phone_confirm', block: 'qr', message: `请在${scanApp(account.channel) ?? '对应平台'} App 确认登录` },
     select_account: { stage: 'select_account', block: null, message: '请选择本次登录要使用的平台账号' },
+    solve_captcha: { stage: 'waiting_captcha', block: 'captcha', message: '请在当前浏览器窗口完成图片或滑动验证码，不要关闭窗口。完成后将自动核对登录状态' },
     unsupported_challenge: { stage: 'unsupported_challenge', block: result.login_block, message: result.error_message ?? '此登录验证暂不支持' },
     none: { stage: 'checking_identity', block: result.login_block, message: result.error_message ?? '正在等待平台登录状态' },
   };
-  const target = next[result.next_action];
-  if (result.next_action === 'unsupported_challenge') {
+  const target = next[nextAction];
+  if (nextAction === 'unsupported_challenge') {
     const failed = await unsupported(store, session, 'unsupported_challenge', target.message);
     return { session: failed, facts: result };
   }
@@ -311,6 +319,15 @@ async function transitionFromHarness(
     action === 'observe' &&
     session.stage === target.stage
   ) {
+    if (
+      target.stage === 'waiting_captcha' &&
+      new Date(session.expires_at).getTime() - Date.now() < 10 * 60 * 1000
+    ) {
+      const extended = await save(store, session, {
+        expires_at: new Date(Date.now() + SESSION_MS),
+      });
+      return { session: extended, facts: result };
+    }
     return { session, facts: result };
   }
   if (action === 'request_sms' && result.next_action === 'provide_code') {
@@ -328,7 +345,10 @@ async function transitionFromHarness(
   const updated = await save(store, session, {
     status: 'active',
     stage: target.stage,
-    pending_request_id: target.stage === 'checking_identity' ? null : randomUUID(),
+    pending_request_id: target.stage === 'checking_identity' || target.stage === 'waiting_captcha' ? null : randomUUID(),
+    ...(target.stage === 'waiting_captcha'
+      ? { expires_at: new Date(Date.now() + SESSION_MS) }
+      : {}),
     message: result.error_message || target.message,
     account_identity: result.account_identity,
     scan_app: ['waiting_qr_scan', 'waiting_phone_confirm'].includes(target.stage)
@@ -356,7 +376,7 @@ function loginRequestAction(stage: string): LoginHarnessRequest['action'] {
 }
 
 function shouldObserve(session: LoginSessionRecord) {
-  return ['preparing', 'checking_identity', 'waiting_qr_scan', 'waiting_phone_confirm'].includes(session.stage);
+  return ['preparing', 'checking_identity', 'waiting_qr_scan', 'waiting_phone_confirm', 'waiting_captcha'].includes(session.stage);
 }
 
 function scheduleAdvance(store: TaskStore, session: LoginSessionRecord) {
