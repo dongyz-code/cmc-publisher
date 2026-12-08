@@ -1,13 +1,17 @@
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { readdir, writeFile } from 'node:fs/promises';
 import { join, parse, relative } from 'node:path';
 import { fse, run } from '@m170/utils/node';
 
-/** 格式化文件 */
+const require = createRequire(import.meta.url);
+
+/** 格式化文件。直接用当前 node 启动 prettier，避免 Windows 上 spawn pnpm 找不到 pnpm.cmd。 */
 async function formatFile(file: string) {
+  const prettierBin = require.resolve('prettier/bin/prettier.cjs');
   const child = spawn(
-    'pnpm',
-    ['exec', 'prettier', '--write', '--log-level', 'silent', file],
+    process.execPath,
+    [prettierBin, '--write', '--log-level', 'silent', file],
     {
       stdio: ['inherit', 'inherit', 'inherit'],
     },
