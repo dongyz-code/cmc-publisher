@@ -14,9 +14,9 @@ import {
   parseLoginStatus,
   requiredText,
 } from '@/hooks/customer-content/params.js';
+import { canonicalChannel } from '@/store/tasks.js';
 
 import type { PublishAction } from '@repo/types';
-import { canonicalChannel } from '@/store/tasks.js';
 import type { TaskStore } from '@/store/tasks.js';
 
 type AccountCreate = PublishAction['account.create']['req'];
@@ -155,7 +155,9 @@ export async function openAccount(
   if (!account) throw new ApiError('账号不存在');
   try {
     const opened = await ensureAccountBrowser(
-      store, accountId, account.login_url || getChannelPrompt(account.channel).loginUrl,
+      store,
+      accountId,
+      account.login_url || getChannelPrompt(account.channel).loginUrl,
     );
     return { endpoint: opened.endpoint };
   } catch (error) {

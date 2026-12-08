@@ -5,16 +5,16 @@ import { ApiError } from '@/configs/error.js';
 import { withLoginLock } from '@/hooks/channel-login/activity.js';
 import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
-import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import {
   ensureAccountBrowser,
   releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
+import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
 
+import type { PublishAccount } from '@repo/types';
 import type { LoginHarnessRequest } from '@/hooks/customer-content/harness/run-task.js';
 import type { LoginCheckResult, TaskStore } from '@/store/tasks.js';
-import type { PublishAccount } from '@repo/types';
 
 function qrImagePath(accountId: string) {
   return join(DIRS.TEMP, `qr-${accountId}.png`);
@@ -30,14 +30,24 @@ export function qrImageBase64(accountId: string): string | null {
 
 function validLoginUrl(value: string) {
   let url: URL;
-  try { url = new URL(value); } catch { throw new ApiError('登录地址必须是 HTTP(S) 地址'); }
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ApiError('登录地址必须是 HTTP(S) 地址');
+  }
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password
+  ) {
     throw new ApiError('登录地址必须是 HTTP(S) 地址');
   }
   return url;
 }
 
-export function checkLoginRequest(account: PublishAccount): LoginHarnessRequest {
+export function checkLoginRequest(
+  account: PublishAccount,
+): LoginHarnessRequest {
   const channel = getChannelPrompt(account.channel);
   const loginUrl = account.login_url || channel.loginUrl;
   if (!loginUrl) throw new ApiError('请先在账号设置中配置登录地址');
@@ -78,13 +88,23 @@ export async function checkAccount(
       throw new ApiError('账号正在登录会话中，请先完成或取消登录');
     const request = checkLoginRequest(account);
     try {
-      const { endpoint } = await ensureAccountBrowser(store, accountId, request.login_url);
+      const { endpoint } = await ensureAccountBrowser(
+        store,
+        accountId,
+        request.login_url,
+      );
       const result = await runLoginHarness(endpoint, request);
-      const check = interpretLoginHarnessResult(result, account.login_identity) satisfies LoginCheckResult;
+      const check = interpretLoginHarnessResult(
+        result,
+        account.login_identity,
+      ) satisfies LoginCheckResult;
       await store.applyLoginCheck(accountId, check);
       mkdirSync(DIRS.TEMP, { recursive: true });
       if (result.qr_image) {
-        writeFileSync(qrImagePath(accountId), Buffer.from(result.qr_image, 'base64'));
+        writeFileSync(
+          qrImagePath(accountId),
+          Buffer.from(result.qr_image, 'base64'),
+        );
       } else {
         rmSync(qrImagePath(accountId), { force: true });
       }

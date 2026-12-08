@@ -11,7 +11,10 @@ export function publishMode(task: PublishTaskInfo, channel: ChannelPrompt) {
   return task.submit ? ('publish' as const) : ('draft' as const);
 }
 
-export function buildPublishTaskPrompt(task: PublishTaskInfo, expectedIdentity?: string | null) {
+export function buildPublishTaskPrompt(
+  task: PublishTaskInfo,
+  expectedIdentity?: string | null,
+) {
   const channel = getChannelPrompt(task.channel);
   const mode = publishMode(task, channel);
   const modeInstruction =

@@ -1,5 +1,4 @@
 import { timingSafeEqual } from 'node:crypto';
-
 import { useFastifyAuth } from '@repo/fastify';
 import { ROOT } from '@/configs/env.js';
 import { ApiError, AppError, toPublicError } from '@/configs/error.js';

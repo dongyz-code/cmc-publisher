@@ -1,10 +1,13 @@
-import { needsLogin } from '@/hooks/channel-login/phrase.js';
 import { runLoginCheck } from '@/hooks/channel-login/check.js';
+import { needsLogin } from '@/hooks/channel-login/phrase.js';
 
-import type { LoginCheckResult, TaskResult, TaskStore } from '@/store/tasks.js';
 import type { PublishAccount } from '@repo/types';
+import type { LoginCheckResult, TaskResult, TaskStore } from '@/store/tasks.js';
 
-type CheckLogin = (account: PublishAccount, endpoint: string) => Promise<LoginCheckResult>;
+type CheckLogin = (
+  account: PublishAccount,
+  endpoint: string,
+) => Promise<LoginCheckResult>;
 
 /**
  * 还没确认已登录就先看浏览器。未登录则标记账号并将任务回队，返回 true。

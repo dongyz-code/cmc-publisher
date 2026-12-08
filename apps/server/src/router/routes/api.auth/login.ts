@@ -1,7 +1,11 @@
 import { timingSafeEqual } from 'node:crypto';
-
 import { ROOT } from '@/configs/env.js';
-import { AppError, cookieSign, jwtSign, routeAPIHelper } from '@/router/utils.js';
+import {
+  AppError,
+  cookieSign,
+  jwtSign,
+  routeAPIHelper,
+} from '@/router/utils.js';
 
 function sameSecret(left: string, right: string) {
   const a = Buffer.from(left);

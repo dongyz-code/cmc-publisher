@@ -1,12 +1,17 @@
 import { ApiError } from '@/configs/error.js';
-import { saveUpload } from '@/hooks/customer-content/upload.js';
 import { enqueueTask } from '@/hooks/customer-content/task.js';
+import { saveUpload } from '@/hooks/customer-content/upload.js';
 import { routeAPIHelper } from '@/router/utils.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
-type MultipartField = { value: string } | { toBuffer(): Promise<Buffer>; filename: string; fields: Record<string, unknown> };
-
+type MultipartField =
+  | { value: string }
+  | {
+      toBuffer(): Promise<Buffer>;
+      filename: string;
+      fields: Record<string, unknown>;
+    };
 
 /**
  * POST /api/publish-task
@@ -26,11 +31,17 @@ export default routeAPIHelper({
   method: 'POST',
   async handler(this: FastifyInstance, request: FastifyRequest) {
     const req = request as FastifyRequest & {
-      file(): Promise<{
-        filename: string;
-        toBuffer(): Promise<Buffer>;
-        fields: Record<string, { value?: unknown } | { value?: unknown }[] | undefined>;
-      } | undefined>;
+      file(): Promise<
+        | {
+            filename: string;
+            toBuffer(): Promise<Buffer>;
+            fields: Record<
+              string,
+              { value?: unknown } | { value?: unknown }[] | undefined
+            >;
+          }
+        | undefined
+      >;
     };
 
     const data = await req.file();

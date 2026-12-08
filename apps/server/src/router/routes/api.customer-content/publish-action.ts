@@ -16,7 +16,10 @@ import {
   removeAccount,
   updateAccount,
 } from '@/hooks/customer-content/account.js';
-import { exportAccounts, exportTasks } from '@/hooks/customer-content/export.js';
+import {
+  exportAccounts,
+  exportTasks,
+} from '@/hooks/customer-content/export.js';
 import {
   enqueueTask,
   listTasks,
@@ -28,9 +31,9 @@ import {
 } from '@/hooks/customer-content/task.js';
 import { routeAPIHelper } from '@/router/utils.js';
 
+import type { PublishAction } from '@repo/types';
 import type { FastifyInstance } from 'fastify';
 import type { TaskStore } from '@/store/tasks.js';
-import type { PublishAction } from '@repo/types';
 
 type HandlerExtra = {
   now: Date;
@@ -73,13 +76,23 @@ function createHandler(store: TaskStore) {
     async 'account.login.start'({ body }: HandlerInput<'account.login.start'>) {
       return { 'account.login.start': await startLoginSession(store, body) };
     },
-    async 'account.login.status'({ body }: HandlerInput<'account.login.status'>) {
-      return { 'account.login.status': await getLoginSessionStatus(store, body) };
+    async 'account.login.status'({
+      body,
+    }: HandlerInput<'account.login.status'>) {
+      return {
+        'account.login.status': await getLoginSessionStatus(store, body),
+      };
     },
-    async 'account.login.respond'({ body }: HandlerInput<'account.login.respond'>) {
-      return { 'account.login.respond': await respondLoginSession(store, body) };
+    async 'account.login.respond'({
+      body,
+    }: HandlerInput<'account.login.respond'>) {
+      return {
+        'account.login.respond': await respondLoginSession(store, body),
+      };
     },
-    async 'account.login.cancel'({ body }: HandlerInput<'account.login.cancel'>) {
+    async 'account.login.cancel'({
+      body,
+    }: HandlerInput<'account.login.cancel'>) {
       return { 'account.login.cancel': await cancelLoginSession(store, body) };
     },
     async 'account.submit-code'({ body }: HandlerInput<'account.submit-code'>) {

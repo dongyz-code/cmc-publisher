@@ -57,7 +57,10 @@ export function registerApi(instance: FastifyInstance, store: TaskStore) {
       fastifyInterceptBase(instance);
 
       instance.decorate('taskStore', store);
-      instance.decorateRequest('medoTokenPayload', null as unknown as TokenData);
+      instance.decorateRequest(
+        'medoTokenPayload',
+        null as unknown as TokenData,
+      );
       instance.addHook('onRequest', async (request) => {
         const appId = appIdFromAuthorization(request.headers.authorization);
         if (appId) {

@@ -1,17 +1,16 @@
 import { mkdirSync } from 'node:fs';
-
 import {
   fastifyStaticDefaultRender,
   registerFastifyGlobalPlugins,
 } from '@repo/fastify';
 import Fastify from 'fastify';
-
-import { ROOT } from './configs/env.js';
 import { DIRS } from './configs/dirs.js';
-import { registerRoutes } from './router/register/index.js';
-import type { TaskStore } from './store/tasks.js';
-import { startWorker } from './hooks/customer-content/worker.js';
+import { ROOT } from './configs/env.js';
 import { startLoginSessionWorker } from './hooks/channel-login/session.js';
+import { startWorker } from './hooks/customer-content/worker.js';
+import { registerRoutes } from './router/register/index.js';
+
+import type { TaskStore } from './store/tasks.js';
 
 export function buildApp(options: { store: TaskStore; runner?: boolean }) {
   mkdirSync(DIRS.STATIC, { recursive: true });

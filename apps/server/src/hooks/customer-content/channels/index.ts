@@ -1,6 +1,6 @@
+import { canonicalChannel } from '@/store/tasks.js';
 import { baijiahao } from './baijiahao.js';
 import { douyin } from './douyin.js';
-import { canonicalChannel } from '@/store/tasks.js';
 import { site } from './site.js';
 import { sohu } from './sohu.js';
 import { toutiao } from './toutiao.js';

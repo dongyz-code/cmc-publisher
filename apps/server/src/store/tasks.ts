@@ -49,7 +49,9 @@ export function isOwnedSite(channel: string) {
 }
 
 export function channelGroup(channel: string) {
-  return isOwnedSite(channel) ? ['自有站', '科普站'] : [canonicalChannel(channel)];
+  return isOwnedSite(channel)
+    ? ['自有站', '科普站']
+    : [canonicalChannel(channel)];
 }
 
 /** 北京时间（UTC+8）当天零点的 UTC 时刻。 */
@@ -381,8 +383,12 @@ async function runMigrations(db: PostgreSql) {
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS summary TEXT`);
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS cover TEXT`);
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS file_path TEXT`);
-  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS queue_order INTEGER`);
-  await db.query(`UPDATE ${TASK} t SET queue_order = s.position FROM (SELECT task_id, ROW_NUMBER() OVER (ORDER BY queued_at, create_timestamp, task_id) AS position FROM ${TASK}) s WHERE t.task_id = s.task_id AND t.queue_order IS NULL`);
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS queue_order INTEGER`,
+  );
+  await db.query(
+    `UPDATE ${TASK} t SET queue_order = s.position FROM (SELECT task_id, ROW_NUMBER() OVER (ORDER BY queued_at, create_timestamp, task_id) AS position FROM ${TASK}) s WHERE t.task_id = s.task_id AND t.queue_order IS NULL`,
+  );
 }
 
 export class TaskStore {
@@ -673,7 +679,8 @@ export class TaskStore {
       ],
     );
     if (
-      patch.login_name !== undefined || patch.password !== undefined ||
+      patch.login_name !== undefined ||
+      patch.password !== undefined ||
       patch.login_url !== undefined
     ) {
       await this.failLoginSession(accountId);
@@ -816,9 +823,11 @@ export class TaskStore {
   async enqueue(input: EnqueueInput) {
     const tagsJson = input.tags ? JSON.stringify(input.tags) : null;
     await this.db.transactions(async (query: Query) => {
-      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [
+        `${TASK}:queue`,
+      ]);
       await query(
-      `INSERT INTO ${TASK} (
+        `INSERT INTO ${TASK} (
         task_id, account_id, account_name,
         title, subtitle, channel, brand,
         content_html, content_text, tags, summary, cover, file_path,
@@ -827,23 +836,23 @@ export class TaskStore {
       ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending',
                 NULL, NULL, ?, ?, ?, (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM ${TASK} WHERE status = 'pending'))
         ON CONFLICT (task_id) DO NOTHING`,
-      [
-        input.task_id,
-        input.title,
-        input.subtitle,
-        input.channel,
-        input.brand,
-        input.content_html,
-        input.content_text,
-        tagsJson,
-        input.summary,
-        input.cover,
-        input.file_path ?? null,
-        input.submit,
-        input.now,
-        input.now,
-        input.now,
-      ],
+        [
+          input.task_id,
+          input.title,
+          input.subtitle,
+          input.channel,
+          input.brand,
+          input.content_html,
+          input.content_text,
+          tagsJson,
+          input.summary,
+          input.cover,
+          input.file_path ?? null,
+          input.submit,
+          input.now,
+          input.now,
+          input.now,
+        ],
       );
     });
   }
@@ -927,21 +936,36 @@ export class TaskStore {
     return rows.length === 1;
   }
 
-  async movePending(taskId: string, direction: 'up' | 'down' | 'top', neighborId?: string) {
+  async movePending(
+    taskId: string,
+    direction: 'up' | 'down' | 'top',
+    neighborId?: string,
+  ) {
     await this.db.transactions(async (query: Query) => {
-      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [
+        `${TASK}:queue`,
+      ]);
       const rows = await query<{ task_id: string }>(
         `SELECT task_id FROM ${TASK} WHERE status = 'pending'
          ORDER BY queue_order ASC, queued_at ASC, task_id ASC FOR UPDATE`,
       );
       const index = rows.findIndex((row) => row.task_id === taskId);
       if (index < 0) throw new Error('任务已开始或已结束，请刷新队列');
-      const target = direction === 'top' ? 0 : direction === 'up' ? Math.max(0, index - 1) : Math.min(rows.length - 1, index + 1);
-      if (neighborId && rows[target]?.task_id !== neighborId) throw new Error('队列顺序已变化，请刷新后调整');
+      const target =
+        direction === 'top'
+          ? 0
+          : direction === 'up'
+            ? Math.max(0, index - 1)
+            : Math.min(rows.length - 1, index + 1);
+      if (neighborId && rows[target]?.task_id !== neighborId)
+        throw new Error('队列顺序已变化，请刷新后调整');
       const [row] = rows.splice(index, 1);
       rows.splice(target, 0, row!);
       for (const [position, item] of rows.entries()) {
-        await query(`UPDATE ${TASK} SET queue_order = ? WHERE task_id = ? AND status = 'pending'`, [position + 1, item.task_id]);
+        await query(
+          `UPDATE ${TASK} SET queue_order = ? WHERE task_id = ? AND status = 'pending'`,
+          [position + 1, item.task_id],
+        );
       }
     });
     return this.queue();
@@ -954,7 +978,9 @@ export class TaskStore {
    */
   async claimNext(): Promise<PublishTaskInfo | undefined> {
     return this.db.transactions(async (query: Query) => {
-      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [
+        `${TASK}:queue`,
+      ]);
       // 每个渠道只需检查最靠前的一条：同渠道任务的账号候选条件相同。
       // 避免队头大量不可执行任务挡住其他渠道，也避免加载整个待发队列正文。
       const tasks = await query<TaskRow>(
@@ -1072,9 +1098,14 @@ export class TaskStore {
   }
 
   /** 失败任务重新排到队尾。只改 failed，避免把已完成或正在执行的再发一次。 */
-  async retryTask(taskId: string, now = new Date()): Promise<PublishTaskStatus | undefined> {
+  async retryTask(
+    taskId: string,
+    now = new Date(),
+  ): Promise<PublishTaskStatus | undefined> {
     return this.db.transactions(async (query: Query) => {
-      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
+      await query('SELECT pg_advisory_xact_lock(hashtext(?))', [
+        `${TASK}:queue`,
+      ]);
       const rows = await query<{ status: PublishTaskStatus }>(
         `SELECT status FROM ${TASK} WHERE task_id = ? FOR UPDATE`,
         [taskId],

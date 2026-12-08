@@ -1,28 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@/configs/error.js';
-import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { loginFailure } from '@/hooks/channel-login/failure.js';
+import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
-import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import {
   ensureAccountBrowser,
   findAccountBrowser,
   releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
+import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
 
-import type {
-  LoginHarnessRequest,
-  LoginHarnessResponse,
-} from '@/hooks/customer-content/harness/run-task.js';
 import type {
   LoginBlock,
   LoginRequiredAction,
   LoginSessionSnapshot,
   LoginStage,
 } from '@repo/types';
-import type { LoginCheckResult } from '@/store/tasks.js';
 import type {
+  LoginHarnessRequest,
+  LoginHarnessResponse,
+} from '@/hooks/customer-content/harness/run-task.js';
+import type {
+  LoginCheckResult,
   LoginSessionRecord,
   LoginSessionWrite,
   TaskStore,
@@ -42,27 +42,41 @@ type LoginFacts = LoginCheckResult & {
 function actionFor(session: LoginSessionRecord): LoginRequiredAction {
   if (session.status !== 'active') return 'none';
   switch (session.stage) {
-    case 'request_password': return 'provide_password';
-    case 'request_phone': return 'provide_phone';
-    case 'confirm_sms': return 'confirm_sms';
-    case 'request_code': return 'provide_code';
-    case 'waiting_qr_scan': return 'scan_qr';
-    case 'waiting_phone_confirm': return 'confirm_on_phone';
-    case 'waiting_captcha': return 'solve_captcha';
-    case 'select_account': return 'select_account';
-    case 'unsupported_challenge': return 'unsupported_challenge';
-    default: return 'none';
+    case 'request_password':
+      return 'provide_password';
+    case 'request_phone':
+      return 'provide_phone';
+    case 'confirm_sms':
+      return 'confirm_sms';
+    case 'request_code':
+      return 'provide_code';
+    case 'waiting_qr_scan':
+      return 'scan_qr';
+    case 'waiting_phone_confirm':
+      return 'confirm_on_phone';
+    case 'waiting_captcha':
+      return 'solve_captcha';
+    case 'select_account':
+      return 'select_account';
+    case 'unsupported_challenge':
+      return 'unsupported_challenge';
+    default:
+      return 'none';
   }
 }
 
 function iso(value: Date | string | null) {
   if (value == null) return null;
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+  return value instanceof Date
+    ? value.toISOString()
+    : new Date(value).toISOString();
 }
 
 function nextSession(
   current: LoginSessionRecord,
-  patch: Partial<Omit<LoginSessionWrite, 'account_id' | 'session_id' | 'version'>>,
+  patch: Partial<
+    Omit<LoginSessionWrite, 'account_id' | 'session_id' | 'version'>
+  >,
 ): LoginSessionWrite {
   return {
     account_id: current.account_id,
@@ -82,7 +96,9 @@ function nextSession(
     scan_app: patch.scan_app === undefined ? current.scan_app : patch.scan_app,
     qr_version: patch.qr_version ?? current.qr_version,
     qr_created_at:
-      patch.qr_created_at === undefined ? current.qr_created_at : patch.qr_created_at,
+      patch.qr_created_at === undefined
+        ? current.qr_created_at
+        : patch.qr_created_at,
     expires_at: patch.expires_at ?? current.expires_at,
   };
 }
@@ -90,7 +106,9 @@ function nextSession(
 async function save(
   store: TaskStore,
   current: LoginSessionRecord,
-  patch: Partial<Omit<LoginSessionWrite, 'account_id' | 'session_id' | 'version'>>,
+  patch: Partial<
+    Omit<LoginSessionWrite, 'account_id' | 'session_id' | 'version'>
+  >,
 ) {
   const updated = nextSession(current, patch);
   if (!(await store.updateLoginSession(updated, current.version))) {
@@ -114,8 +132,11 @@ async function recover(store: TaskStore, current: LoginSessionRecord) {
   if (current.status !== 'active') return current;
   if (new Date(current.expires_at).getTime() <= Date.now()) {
     return save(store, current, {
-      status: 'expired', stage: 'expired', pending_request_id: null,
-      message: '登录会话已过期，请重新开始', scan_app: null,
+      status: 'expired',
+      stage: 'expired',
+      pending_request_id: null,
+      message: '登录会话已过期，请重新开始',
+      scan_app: null,
     });
   }
   return current;
@@ -126,9 +147,12 @@ async function snapshot(
   session: LoginSessionRecord,
   facts?: LoginFacts | null,
 ): Promise<LoginSessionSnapshot> {
-  const currentFacts = session.status !== 'active' ? null : facts === undefined
-    ? observed.get(session.account_id)?.facts
-    : facts;
+  const currentFacts =
+    session.status !== 'active'
+      ? null
+      : facts === undefined
+        ? observed.get(session.account_id)?.facts
+        : facts;
   return {
     account_id: session.account_id,
     session_id: session.session_id,
@@ -142,9 +166,10 @@ async function snapshot(
     qr_image: currentFacts?.qr_image ?? null,
     qr_version: session.qr_version,
     qr_created_at: iso(session.qr_created_at),
-    account_identity: currentFacts?.account_identity ?? session.account_identity,
+    account_identity:
+      currentFacts?.account_identity ?? session.account_identity,
     account_options: currentFacts?.account_options ?? [],
-    expires_at: iso(session.expires_at)! ,
+    expires_at: iso(session.expires_at)!,
   };
 }
 
@@ -204,37 +229,45 @@ async function transitionFromHarness(
   secrets: string[] = [],
 ): Promise<{ session: LoginSessionRecord; facts: LoginHarnessResponse }> {
   const account = await store.getAccount(session.account_id);
-  const runtime = account ? await findAccountBrowser(session.account_id) : undefined;
+  const runtime = account
+    ? await findAccountBrowser(session.account_id)
+    : undefined;
   if (!account || !runtime) {
-    const failed = await unsupported(store, session, 'failed', '账号浏览器已关闭，请重新开始登录');
+    const failed = await unsupported(
+      store,
+      session,
+      'failed',
+      '账号浏览器已关闭，请重新开始登录',
+    );
     throw new ApiError(failed.message);
   }
   await store.markBrowserOpen(account.account_id, runtime);
   const rules = getChannelPrompt(account.channel);
   const loginUrl = account.login_url || rules.loginUrl;
   if (!loginUrl) throw new ApiError('请先配置登录地址');
-  const credentials = action === 'start'
-    ? await store.getAccountCredentials(account.account_id)
-    : null;
-  const result = await runLoginHarness(
-    runtime.endpoint,
-    {
-      action,
-      account_id: account.account_id,
-      account_name: account.name,
-      channel: account.channel,
-      login_url: loginUrl,
-      auth_hosts: rules.authHosts ?? [],
-      expected_identity: account.login_identity,
-      login_steps: rules.loginSteps,
-      login_check: rules.loginCheck,
-      input,
-      login_name: loginName,
-      ...(credentials
-        ? { saved_login_name: credentials.login_name, saved_password: credentials.password }
-        : {}),
-    },
-  );
+  const credentials =
+    action === 'start'
+      ? await store.getAccountCredentials(account.account_id)
+      : null;
+  const result = await runLoginHarness(runtime.endpoint, {
+    action,
+    account_id: account.account_id,
+    account_name: account.name,
+    channel: account.channel,
+    login_url: loginUrl,
+    auth_hosts: rules.authHosts ?? [],
+    expected_identity: account.login_identity,
+    login_steps: rules.loginSteps,
+    login_check: rules.loginCheck,
+    input,
+    login_name: loginName,
+    ...(credentials
+      ? {
+          saved_login_name: credentials.login_name,
+          saved_password: credentials.password,
+        }
+      : {}),
+  });
   observed.set(account.account_id, {
     at: Date.now(),
     facts: {
@@ -251,7 +284,8 @@ async function transitionFromHarness(
   await store.applyLoginCheck(account.account_id, check);
 
   const nextAction =
-    result.next_action === 'unsupported_challenge' && result.login_block === 'captcha'
+    result.next_action === 'unsupported_challenge' &&
+    result.login_block === 'captcha'
       ? 'solve_captcha'
       : result.next_action;
 
@@ -260,13 +294,27 @@ async function transitionFromHarness(
     !['observe', 'check'].includes(action) &&
     result.action_result !== 'completed' &&
     nextAction !== 'solve_captcha' &&
-    !(action === 'start' && (
-      result.action_result === 'not_applicable' ||
-      ['provide_password', 'provide_phone', 'confirm_sms', 'scan_qr', 'confirm_on_phone', 'select_account', 'unsupported_challenge'].includes(result.next_action)
-    )) &&
-    !(['start', 'respond_password', 'request_sms'].includes(action) && nextAction === 'confirm_sms')
+    !(
+      action === 'start' &&
+      (result.action_result === 'not_applicable' ||
+        [
+          'provide_password',
+          'provide_phone',
+          'confirm_sms',
+          'scan_qr',
+          'confirm_on_phone',
+          'select_account',
+          'unsupported_challenge',
+        ].includes(result.next_action))
+    ) &&
+    !(
+      ['start', 'respond_password', 'request_sms'].includes(action) &&
+      nextAction === 'confirm_sms'
+    )
   ) {
-    throw new ApiError(result.error_message || '平台页面没有确认本次登录操作已完成');
+    throw new ApiError(
+      result.error_message || '平台页面没有确认本次登录操作已完成',
+    );
   }
 
   if (
@@ -285,11 +333,16 @@ async function transitionFromHarness(
 
   if (check.login_status === 'ready') {
     if (!account.login_identity?.trim() && check.account_identity) {
-      await store.saveAccountIdentity(account.account_id, check.account_identity);
+      await store.saveAccountIdentity(
+        account.account_id,
+        check.account_identity,
+      );
     }
     await store.markLoginReady(account.account_id);
     const ready = await save(store, session, {
-      status: 'ready', stage: 'ready', pending_request_id: null,
+      status: 'ready',
+      stage: 'ready',
+      pending_request_id: null,
       message: `已核对平台账号：${check.account_identity}`,
       account_identity: check.account_identity,
       scan_app: null,
@@ -297,31 +350,77 @@ async function transitionFromHarness(
     return { session: ready, facts: result };
   }
 
-  const next: Record<string, {
-    stage: LoginStage;
-    block: LoginBlock | null;
-    message: string;
-  }> = {
-    provide_password: { stage: 'request_password', block: 'password', message: '平台要求账号密码，请输入平台登录名和本次登录密码' },
-    provide_phone: { stage: 'request_phone', block: 'sms', message: '平台需要手机号接收短信验证码，请输入手机号继续' },
-    confirm_sms: { stage: 'confirm_sms', block: 'sms', message: '平台需要短信验证，请确认向当前账号绑定的手机号发送验证码' },
-    provide_code: { stage: 'request_code', block: 'sms', message: '平台已发送短信验证码，请输入收到的验证码' },
-    scan_qr: { stage: 'waiting_qr_scan', block: 'qr', message: `请使用${scanApp(account.channel) ?? '平台 App'}扫描下方登录二维码` },
-    confirm_on_phone: { stage: 'waiting_phone_confirm', block: 'qr', message: `请在${scanApp(account.channel) ?? '对应平台'} App 确认登录` },
-    select_account: { stage: 'select_account', block: null, message: '请选择本次登录要使用的平台账号' },
-    solve_captcha: { stage: 'waiting_captcha', block: 'captcha', message: '请在当前浏览器窗口完成图片或滑动验证码，不要关闭窗口。完成后将自动核对登录状态' },
-    unsupported_challenge: { stage: 'unsupported_challenge', block: result.login_block, message: result.error_message ?? '此登录验证暂不支持' },
-    none: { stage: 'checking_identity', block: result.login_block, message: result.error_message ?? '正在等待平台登录状态' },
+  const next: Record<
+    string,
+    {
+      stage: LoginStage;
+      block: LoginBlock | null;
+      message: string;
+    }
+  > = {
+    provide_password: {
+      stage: 'request_password',
+      block: 'password',
+      message: '平台要求账号密码，请输入平台登录名和本次登录密码',
+    },
+    provide_phone: {
+      stage: 'request_phone',
+      block: 'sms',
+      message: '平台需要手机号接收短信验证码，请输入手机号继续',
+    },
+    confirm_sms: {
+      stage: 'confirm_sms',
+      block: 'sms',
+      message: '平台需要短信验证，请确认向当前账号绑定的手机号发送验证码',
+    },
+    provide_code: {
+      stage: 'request_code',
+      block: 'sms',
+      message: '平台已发送短信验证码，请输入收到的验证码',
+    },
+    scan_qr: {
+      stage: 'waiting_qr_scan',
+      block: 'qr',
+      message: `请使用${scanApp(account.channel) ?? '平台 App'}扫描下方登录二维码`,
+    },
+    confirm_on_phone: {
+      stage: 'waiting_phone_confirm',
+      block: 'qr',
+      message: `请在${scanApp(account.channel) ?? '对应平台'} App 确认登录`,
+    },
+    select_account: {
+      stage: 'select_account',
+      block: null,
+      message: '请选择本次登录要使用的平台账号',
+    },
+    solve_captcha: {
+      stage: 'waiting_captcha',
+      block: 'captcha',
+      message:
+        '请在当前浏览器窗口完成图片或滑动验证码，不要关闭窗口。完成后将自动核对登录状态',
+    },
+    unsupported_challenge: {
+      stage: 'unsupported_challenge',
+      block: result.login_block,
+      message: result.error_message ?? '此登录验证暂不支持',
+    },
+    none: {
+      stage: 'checking_identity',
+      block: result.login_block,
+      message: result.error_message ?? '正在等待平台登录状态',
+    },
   };
   const target = next[nextAction];
   if (nextAction === 'unsupported_challenge') {
-    const failed = await unsupported(store, session, 'unsupported_challenge', target.message);
+    const failed = await unsupported(
+      store,
+      session,
+      'unsupported_challenge',
+      target.message,
+    );
     return { session: failed, facts: result };
   }
-  if (
-    action === 'observe' &&
-    session.stage === target.stage
-  ) {
+  if (action === 'observe' && session.stage === target.stage) {
     if (
       target.stage === 'waiting_captcha' &&
       new Date(session.expires_at).getTime() - Date.now() < 10 * 60 * 1000
@@ -338,7 +437,8 @@ async function transitionFromHarness(
       status: 'active',
       stage: 'request_code',
       pending_request_id: randomUUID(),
-      message: result.error_message || '平台已发送短信验证码，请输入收到的验证码',
+      message:
+        result.error_message || '平台已发送短信验证码，请输入收到的验证码',
       account_identity: result.account_identity,
       scan_app: null,
     });
@@ -348,13 +448,18 @@ async function transitionFromHarness(
   const updated = await save(store, session, {
     status: 'active',
     stage: target.stage,
-    pending_request_id: target.stage === 'checking_identity' || target.stage === 'waiting_captcha' ? null : randomUUID(),
+    pending_request_id:
+      target.stage === 'checking_identity' || target.stage === 'waiting_captcha'
+        ? null
+        : randomUUID(),
     ...(target.stage === 'waiting_captcha'
       ? { expires_at: new Date(Date.now() + SESSION_MS) }
       : {}),
     message: result.error_message || target.message,
     account_identity: result.account_identity,
-    scan_app: ['waiting_qr_scan', 'waiting_phone_confirm'].includes(target.stage)
+    scan_app: ['waiting_qr_scan', 'waiting_phone_confirm'].includes(
+      target.stage,
+    )
       ? scanApp(account.channel)
       : null,
     ...(result.next_action === 'scan_qr'
@@ -366,30 +471,46 @@ async function transitionFromHarness(
 
 async function advance(store: TaskStore, session: LoginSessionRecord) {
   const action = session.stage === 'preparing' ? 'start' : 'observe';
-  const { session: updated } = await transitionFromHarness(store, session, action);
+  const { session: updated } = await transitionFromHarness(
+    store,
+    session,
+    action,
+  );
   return updated;
 }
 
 function loginRequestAction(stage: string): LoginHarnessRequest['action'] {
   if (stage === 'request_password') return 'respond_password';
-  if (stage === 'request_phone' || stage === 'confirm_sms') return 'request_sms';
+  if (stage === 'request_phone' || stage === 'confirm_sms')
+    return 'request_sms';
   if (stage === 'request_code') return 'respond_code';
   if (stage === 'select_account') return 'select_account';
   throw new ApiError('当前登录步骤不需要提交输入');
 }
 
 function shouldObserve(session: LoginSessionRecord) {
-  return ['preparing', 'checking_identity', 'waiting_qr_scan', 'waiting_phone_confirm', 'waiting_captcha'].includes(session.stage);
+  return [
+    'preparing',
+    'checking_identity',
+    'waiting_qr_scan',
+    'waiting_phone_confirm',
+    'waiting_captcha',
+  ].includes(session.stage);
 }
 
 function scheduleAdvance(store: TaskStore, session: LoginSessionRecord) {
   if (!shouldObserve(session)) return;
   const recent = observed.get(session.account_id);
-  if (recent && Date.now() - recent.at < 5000 && session.stage !== 'preparing') return;
+  if (recent && Date.now() - recent.at < 5000 && session.stage !== 'preparing')
+    return;
   setTimeout(() => {
     void lockAccount(session.account_id, async () => {
       const current = await store.getLoginSession(session.account_id);
-      if (current?.session_id === session.session_id && current.status === 'active' && shouldObserve(current)) {
+      if (
+        current?.session_id === session.session_id &&
+        current.status === 'active' &&
+        shouldObserve(current)
+      ) {
         await advance(store, current);
       }
     }).catch((error) => failSessionSafely(store, session, error));
@@ -397,66 +518,111 @@ function scheduleAdvance(store: TaskStore, session: LoginSessionRecord) {
 }
 
 async function lockAccount<T>(accountId: string, run: () => Promise<T>) {
-  if (activeActions.has(`lock:${accountId}`)) throw new ApiError('该账号的登录操作正在处理中');
+  if (activeActions.has(`lock:${accountId}`))
+    throw new ApiError('该账号的登录操作正在处理中');
   const running = run();
   activeActions.set(`lock:${accountId}`, running);
-  try { return await running; } finally { activeActions.delete(`lock:${accountId}`); }
+  try {
+    return await running;
+  } finally {
+    activeActions.delete(`lock:${accountId}`);
+  }
 }
 
-export async function startLoginSession(store: TaskStore, body: { account_id?: unknown }) {
+export async function startLoginSession(
+  store: TaskStore,
+  body: { account_id?: unknown },
+) {
   const accountId = requiredText(body?.account_id);
   return lockAccount(accountId, async () => {
     const account = await store.getAccount(accountId);
     if (!account) throw new ApiError('账号不存在');
-    if (await store.hasRunningTask(accountId)) throw new ApiError('账号正在发布，请稍后登录');
+    if (await store.hasRunningTask(accountId))
+      throw new ApiError('账号正在发布，请稍后登录');
     const rules = getChannelPrompt(account.channel);
     const loginUrl = account.login_url || rules.loginUrl;
     if (!loginUrl) throw new ApiError('请先在账号设置中配置登录地址');
     let url: URL;
-    try { url = new URL(loginUrl); } catch { throw new ApiError('登录地址必须是 HTTP(S) 地址'); }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new ApiError('登录地址必须是 HTTP(S) 地址');
+    try {
+      url = new URL(loginUrl);
+    } catch {
+      throw new ApiError('登录地址必须是 HTTP(S) 地址');
+    }
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      throw new ApiError('登录地址必须是 HTTP(S) 地址');
     await store.markLoginPending(accountId);
     await ensureAccountBrowser(store, accountId, loginUrl);
     const existing = await store.getLoginSession(accountId);
-    if (existing?.status === 'active' && new Date(existing.expires_at).getTime() > Date.now()) {
+    if (
+      existing?.status === 'active' &&
+      new Date(existing.expires_at).getTime() > Date.now()
+    ) {
       scheduleAdvance(store, existing);
       return snapshot(store, existing);
     }
     observed.delete(accountId);
     const session = await createOrUpdate(store, accountId, {
-      session_id: randomUUID(), status: 'active', stage: 'preparing',
-      pending_request_id: null, message: '正在识别平台登录页面',
+      session_id: randomUUID(),
+      status: 'active',
+      stage: 'preparing',
+      pending_request_id: null,
+      message: '正在识别平台登录页面',
       account_identity: null,
-      scan_app: null, qr_version: 0, qr_created_at: null,
+      scan_app: null,
+      qr_version: 0,
+      qr_created_at: null,
     });
     scheduleAdvance(store, session);
     return snapshot(store, session);
   });
 }
 
-export async function getLoginSessionStatus(store: TaskStore, body: { account_id?: unknown; session_id?: unknown }) {
+export async function getLoginSessionStatus(
+  store: TaskStore,
+  body: { account_id?: unknown; session_id?: unknown },
+) {
   const accountId = requiredText(body?.account_id);
   const sessionId = requiredText(body?.session_id);
   let session = await store.getLoginSession(accountId);
-  if (!session || session.session_id !== sessionId) throw new ApiError('登录会话不存在或已失效');
+  if (!session || session.session_id !== sessionId)
+    throw new ApiError('登录会话不存在或已失效');
   session = await recover(store, session);
   scheduleAdvance(store, session);
   return snapshot(store, session, observed.get(accountId)?.facts ?? null);
 }
 
-export async function respondLoginSession(store: TaskStore, body: {
-  account_id?: unknown; session_id?: unknown; pending_request_id?: unknown;
-  version?: unknown; value?: unknown; login_name?: unknown; confirmed?: unknown;
-}) {
+export async function respondLoginSession(
+  store: TaskStore,
+  body: {
+    account_id?: unknown;
+    session_id?: unknown;
+    pending_request_id?: unknown;
+    version?: unknown;
+    value?: unknown;
+    login_name?: unknown;
+    confirmed?: unknown;
+  },
+) {
   const accountId = requiredText(body?.account_id);
   const sessionId = requiredText(body?.session_id);
   const pendingId = requiredText(body?.pending_request_id);
   if (!Number.isInteger(body?.version)) throw new ApiError('参数异常');
-  if (body.login_name != null && typeof body.login_name !== 'string') throw new ApiError('参数异常');
+  if (body.login_name != null && typeof body.login_name !== 'string')
+    throw new ApiError('参数异常');
   return lockAccount(accountId, async () => {
     let session = await store.getLoginSession(accountId);
-    if (!session || session.session_id !== sessionId) throw new ApiError('登录会话不存在或已失效');
-    if (session.status !== 'active' || session.pending_request_id !== pendingId || session.version !== body.version) throw new ApiError('登录请求已过期，请刷新当前状态');
+    if (!session || session.session_id !== sessionId)
+      throw new ApiError('登录会话不存在或已失效');
+    if (
+      session.status !== 'active' ||
+      session.pending_request_id !== pendingId ||
+      session.version !== body.version
+    )
+      throw new ApiError('登录请求已过期，请刷新当前状态');
     if (new Date(session.expires_at).getTime() <= Date.now()) {
       session = await recover(store, session);
       return snapshot(store, session);
@@ -469,49 +635,94 @@ export async function respondLoginSession(store: TaskStore, body: {
     const value = typeof body.value === 'string' ? body.value : '';
     const account = await store.getAccount(accountId);
     const runtime = await store.getAccountRuntime(accountId);
-    if (!account || !runtime?.endpoint) throw new ApiError('账号浏览器已关闭，请重新开始登录');
+    if (!account || !runtime?.endpoint)
+      throw new ApiError('账号浏览器已关闭，请重新开始登录');
     const action = loginRequestAction(session.stage);
     const credentials = await store.getAccountCredentials(accountId);
     if (session.stage === 'request_password') {
       const storedLoginName = credentials?.login_name;
-      const loginName = typeof body.login_name === 'string' ? body.login_name.trim() : storedLoginName;
+      const loginName =
+        typeof body.login_name === 'string'
+          ? body.login_name.trim()
+          : storedLoginName;
       if (!loginName) throw new ApiError('请输入平台登录名');
-      session = await save(store, session, { stage: 'checking_identity', pending_request_id: null, message: '正在等待平台验证密码', scan_app: null });
+      session = await save(store, session, {
+        stage: 'checking_identity',
+        pending_request_id: null,
+        message: '正在等待平台验证密码',
+        scan_app: null,
+      });
       try {
-        const transition = await transitionFromHarness(store, session, action, value, loginName, [value, loginName]);
+        const transition = await transitionFromHarness(
+          store,
+          session,
+          action,
+          value,
+          loginName,
+          [value, loginName],
+        );
         return snapshot(store, transition.session, transition.facts);
       } catch (error) {
         const current = (await store.getLoginSession(accountId))!;
         session = await save(store, current, {
-          stage: 'request_password', pending_request_id: randomUUID(),
+          stage: 'request_password',
+          pending_request_id: randomUUID(),
           message: `密码提交失败：${safeActionError(error, [value, loginName])}`,
           scan_app: null,
         });
         return snapshot(store, session);
       }
     } else if (session.stage === 'request_code') {
-      session = await save(store, session, { stage: 'checking_identity', pending_request_id: null, message: '正在等待平台验证短信验证码', scan_app: null });
+      session = await save(store, session, {
+        stage: 'checking_identity',
+        pending_request_id: null,
+        message: '正在等待平台验证短信验证码',
+        scan_app: null,
+      });
       try {
-        const transition = await transitionFromHarness(store, session, action, value, undefined, [value]);
+        const transition = await transitionFromHarness(
+          store,
+          session,
+          action,
+          value,
+          undefined,
+          [value],
+        );
         return snapshot(store, transition.session, transition.facts);
       } catch (error) {
         const current = (await store.getLoginSession(accountId))!;
         session = await save(store, current, {
-          stage: 'request_code', pending_request_id: randomUUID(),
+          stage: 'request_code',
+          pending_request_id: randomUUID(),
           message: `验证码提交失败：${safeActionError(error, [value])}`,
           scan_app: null,
         });
         return snapshot(store, session);
       }
-    } else if (session.stage === 'request_phone' || session.stage === 'confirm_sms') {
+    } else if (
+      session.stage === 'request_phone' ||
+      session.stage === 'confirm_sms'
+    ) {
       const requestStage = session.stage;
       const phone = requestStage === 'request_phone' ? value.trim() : undefined;
       if (phone !== undefined && !/^\+?[\d\s()-]{6,24}$/u.test(phone)) {
         throw new ApiError('请输入有效的手机号');
       }
-      const requesting = await save(store, session, { stage: 'requesting_code', pending_request_id: null, message: '正在向平台请求短信验证码', scan_app: null });
+      const requesting = await save(store, session, {
+        stage: 'requesting_code',
+        pending_request_id: null,
+        message: '正在向平台请求短信验证码',
+        scan_app: null,
+      });
       try {
-        const transition = await transitionFromHarness(store, requesting, action, undefined, phone, phone ? [phone] : []);
+        const transition = await transitionFromHarness(
+          store,
+          requesting,
+          action,
+          undefined,
+          phone,
+          phone ? [phone] : [],
+        );
         return snapshot(store, transition.session, transition.facts);
       } catch (error) {
         const current = (await store.getLoginSession(accountId))!;
@@ -525,14 +736,27 @@ export async function respondLoginSession(store: TaskStore, body: {
         return snapshot(store, retry);
       }
     } else if (session.stage === 'select_account') {
-      session = await save(store, session, { stage: 'checking_identity', pending_request_id: null, message: '正在核对所选平台账号', scan_app: null });
+      session = await save(store, session, {
+        stage: 'checking_identity',
+        pending_request_id: null,
+        message: '正在核对所选平台账号',
+        scan_app: null,
+      });
       try {
-        const transition = await transitionFromHarness(store, session, action, value, undefined, [value]);
+        const transition = await transitionFromHarness(
+          store,
+          session,
+          action,
+          value,
+          undefined,
+          [value],
+        );
         return snapshot(store, transition.session, transition.facts);
       } catch (error) {
         const current = (await store.getLoginSession(accountId))!;
         session = await save(store, current, {
-          stage: 'select_account', pending_request_id: randomUUID(),
+          stage: 'select_account',
+          pending_request_id: randomUUID(),
           message: `平台账号选择失败：${safeActionError(error, [value])}`,
           scan_app: null,
         });
@@ -544,17 +768,28 @@ export async function respondLoginSession(store: TaskStore, body: {
   });
 }
 
-export async function cancelLoginSession(store: TaskStore, body: { account_id?: unknown; session_id?: unknown; version?: unknown }) {
+export async function cancelLoginSession(
+  store: TaskStore,
+  body: { account_id?: unknown; session_id?: unknown; version?: unknown },
+) {
   const accountId = requiredText(body?.account_id);
   const sessionId = requiredText(body?.session_id);
   if (!Number.isInteger(body?.version)) throw new ApiError('参数异常');
   return lockAccount(accountId, async () => {
     const session = await store.getLoginSession(accountId);
-    if (!session || session.session_id !== sessionId || session.version !== body.version) throw new ApiError('登录会话已变化，请刷新后重试');
+    if (
+      !session ||
+      session.session_id !== sessionId ||
+      session.version !== body.version
+    )
+      throw new ApiError('登录会话已变化，请刷新后重试');
     if (TERMINAL.has(session.status)) return snapshot(store, session);
     const cancelled = await save(store, session, {
-      status: 'cancelled', stage: 'cancelled', pending_request_id: null,
-      message: '登录已取消', scan_app: null,
+      status: 'cancelled',
+      stage: 'cancelled',
+      pending_request_id: null,
+      message: '登录已取消',
+      scan_app: null,
     });
     return snapshot(store, cancelled);
   });
@@ -573,21 +808,28 @@ export function startLoginSessionWorker(store: TaskStore) {
         try {
           let currentSession = session;
           await lockAccount(session.account_id, async () => {
-            currentSession = (await store.getLoginSession(session.account_id)) ?? session;
+            currentSession =
+              (await store.getLoginSession(session.account_id)) ?? session;
             currentSession = await recover(store, currentSession);
             const recent = observed.get(session.account_id);
             if (
               currentSession.status === 'active' &&
               shouldObserve(currentSession) &&
-              (!recent || Date.now() - recent.at >= 5000 || currentSession.stage === 'preparing')
-            ) await advance(store, currentSession);
+              (!recent ||
+                Date.now() - recent.at >= 5000 ||
+                currentSession.stage === 'preparing')
+            )
+              await advance(store, currentSession);
           });
         } catch (error) {
           await failSessionSafely(store, session, error);
         }
       }
     } catch (error) {
-      console.error('login session worker failed', error instanceof Error ? error.message : 'unknown error');
+      console.error(
+        'login session worker failed',
+        error instanceof Error ? error.message : 'unknown error',
+      );
     } finally {
       running = false;
     }
@@ -614,11 +856,18 @@ async function failSessionSafely(
     message: failure.message,
   });
   const current = await store.getLoginSession(session.account_id);
-  if (!current || current.session_id !== session.session_id || current.status !== 'active') return;
+  if (
+    !current ||
+    current.session_id !== session.session_id ||
+    current.status !== 'active'
+  )
+    return;
   observed.delete(session.account_id);
   try {
     await save(store, current, {
-      status: 'failed', stage: 'failed', pending_request_id: null,
+      status: 'failed',
+      stage: 'failed',
+      pending_request_id: null,
       message: failure.message,
       scan_app: null,
     });

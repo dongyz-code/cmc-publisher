@@ -12,7 +12,11 @@ export function interpretLoginHarnessResult(
   expectedIdentity?: string | null,
 ): LoginCheckResult {
   const identity = result.account_identity?.trim() || null;
-  if (expectedIdentity?.trim() && identity && identity !== expectedIdentity.trim()) {
+  if (
+    expectedIdentity?.trim() &&
+    identity &&
+    identity !== expectedIdentity.trim()
+  ) {
     return {
       login_status: 'login_required',
       login_block: null,
@@ -21,14 +25,20 @@ export function interpretLoginHarnessResult(
     };
   }
   if (result.login_status === 'ready') {
-    if (!identity || result.login_block !== null || result.error_message !== null) {
+    if (
+      !identity ||
+      result.login_block !== null ||
+      result.error_message !== null
+    ) {
       throw new Error('登录成功结果必须提供平台身份，且没有待处理验证或错误');
     }
     return { ...result, account_identity: identity };
   }
   return {
     ...result,
-    error_message: result.error_message?.trim() || '平台要求继续登录，请按页面提示完成下一步',
+    error_message:
+      result.error_message?.trim() ||
+      '平台要求继续登录，请按页面提示完成下一步',
     account_identity: identity,
   };
 }

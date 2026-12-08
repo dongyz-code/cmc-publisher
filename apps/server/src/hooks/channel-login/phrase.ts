@@ -4,5 +4,8 @@ import type { TaskResult } from '@/store/tasks.js';
 export const LOGIN_REQUIRED = '需要重新登录';
 
 export function needsLogin(result: TaskResult) {
-  return result.status === 'failed' && Boolean(result.error_message?.includes(LOGIN_REQUIRED));
+  return (
+    result.status === 'failed' &&
+    Boolean(result.error_message?.includes(LOGIN_REQUIRED))
+  );
 }

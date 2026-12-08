@@ -47,39 +47,39 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 库里另外记着怎么连上这个进程：
 
-| 字段 | 作用 |
-| --- | --- |
-| `browser_pid` | 当前进程 |
-| `debug_port` | 9300–9399 里分配的调试端口 |
-| `endpoint` | `http://127.0.0.1:<port>`，只在本机使用 |
-| `login_status` | 上次探活的结论，不是 Cookie |
-| `login_block` | 还差什么才能变成 `ready` |
-| `login_name` / `password` | 代填用。只在这次登录时读出，不写日志 |
+| 字段                      | 作用                                    |
+| ------------------------- | --------------------------------------- |
+| `browser_pid`             | 当前进程                                |
+| `debug_port`              | 9300–9399 里分配的调试端口              |
+| `endpoint`                | `http://127.0.0.1:<port>`，只在本机使用 |
+| `login_status`            | 上次探活的结论，不是 Cookie             |
+| `login_block`             | 还差什么才能变成 `ready`                |
+| `login_name` / `password` | 代填用。只在这次登录时读出，不写日志    |
 
 找回浏览器只认这条记录和这份目录，不认桌面上别的窗口。
 
-| 看到的情况 | 动作 |
-| --- | --- |
-| 进程还在，并且 `GET {endpoint}/json/version` 成功 | 附着，不再开第二个 |
-| 进程没了，目录还在 | 用同一份目录启动，另分配端口，写回新的 pid 和 endpoint |
-| 目录是空的 | 启动后走登录。结果不是 `ready` 之前，发布不能选它 |
+| 看到的情况                                        | 动作                                                   |
+| ------------------------------------------------- | ------------------------------------------------------ |
+| 进程还在，并且 `GET {endpoint}/json/version` 成功 | 附着，不再开第二个                                     |
+| 进程没了，目录还在                                | 用同一份目录启动，另分配端口，写回新的 pid 和 endpoint |
+| 目录是空的                                        | 启动后走登录。结果不是 `ready` 之前，发布不能选它      |
 
 `login_status` 三个值：
 
-| 值 | 含义 |
-| --- | --- |
-| `unknown` | 建档之后还没探过 |
-| `ready` | 当前浏览器已经在这个号的后台。发布可以选它 |
-| `login_required` | 还在登录页，或登录被拦住。发布不选它 |
+| 值               | 含义                                       |
+| ---------------- | ------------------------------------------ |
+| `unknown`        | 建档之后还没探过                           |
+| `ready`          | 当前浏览器已经在这个号的后台。发布可以选它 |
+| `login_required` | 还在登录页，或登录被拦住。发布不选它       |
 
 登录尽量自动做，按页面上实际出现的东西：
 
-| 页面 | 动作 | 材料 |
-| --- | --- | --- |
-| 账号、密码框 | 本服务填进这个浏览器 | `login_name`、`password` |
-| 短信或邮箱验证码框 | 本服务填进这个浏览器，然后继续探活 | 调用方经 `account.submit-code` 交来。本服务不生成、不保存 |
-| 二维码 | 截下来放进账号导出 | 人用手机扫这一张。扫完再探活。登录态留下之后，下次不必再扫 |
-| 图片验证码、滑块、点选 | 不做 | `login_block = captcha`，号停在 `login_required` |
+| 页面                   | 动作                               | 材料                                                       |
+| ---------------------- | ---------------------------------- | ---------------------------------------------------------- |
+| 账号、密码框           | 本服务填进这个浏览器               | `login_name`、`password`                                   |
+| 短信或邮箱验证码框     | 本服务填进这个浏览器，然后继续探活 | 调用方经 `account.submit-code` 交来。本服务不生成、不保存  |
+| 二维码                 | 截下来放进账号导出                 | 人用手机扫这一张。扫完再探活。登录态留下之后，下次不必再扫 |
+| 图片验证码、滑块、点选 | 不做                               | `login_block = captcha`，号停在 `login_required`           |
 
 `account.login` 打开或附着这个号的浏览器，能填的先填。停住时把 `login_block` 写成 `password`、`sms`、`qr`、`captcha` 之一。调用方补上缺的材料后再调。探活确认已在后台，`login_status` 改为 `ready`，`login_block` 清空。
 
@@ -93,14 +93,14 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 入队的一篇稿包含：渠道、品牌、标题、正文 HTML（`content_html`）、正文纯文本（`content_text`）、是否允许真正提交（`submit`）。各渠道的可选材料如下表，缺了必填材料时在入队时返回参数错误，不进数据库。
 
-| 渠道 | 必填材料 | 可选材料 |
-| --- | --- | --- |
-| 搜狐 | title、content_html | — |
-| 今日头条 | title、content_html、content_text | subtitle（title >30 字时必填） |
-| 抖音 | title、content_html、tags（恰好 5 个） | summary（≤30 字，不填则由 Harness 截取前 30 字） |
-| 自有站、科普站 | title、content_html | — |
-| 微信公众号 | title、content_html、cover（封面文件路径或 URL） | — |
-| 百家号 | title | — |
+| 渠道           | 必填材料                                         | 可选材料                                         |
+| -------------- | ------------------------------------------------ | ------------------------------------------------ |
+| 搜狐           | title、content_html                              | —                                                |
+| 今日头条       | title、content_html、content_text                | subtitle（title >30 字时必填）                   |
+| 抖音           | title、content_html、tags（恰好 5 个）           | summary（≤30 字，不填则由 Harness 截取前 30 字） |
+| 自有站、科普站 | title、content_html                              | —                                                |
+| 微信公众号     | title、content_html、cover（封面文件路径或 URL） | —                                                |
+| 百家号         | title                                            | —                                                |
 
 `publish_task.account_id` 在选号之前为空，`status = pending`。队列按 `queued_at` 先来先发，并且跨天。当天没有可发的号，稿继续是 `pending`，不改成失败，CMC-AI 不用重新提交。
 
@@ -121,12 +121,12 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 执行结束后任务只更新这几项：`account_id`、`account_name`、`url`、`status`、`error_message`。
 
-| status | 含义 | CMC-AI |
-| --- | --- | --- |
-| `pending` | 还在排队，或被放回。今天没有号，或选中的号临时不能发 | 不入总表，不必重交 |
-| `running` | 已经选中一个号，浏览器正在做 | 不入总表 |
+| status    | 含义                                                                      | CMC-AI                 |
+| --------- | ------------------------------------------------------------------------- | ---------------------- |
+| `pending` | 还在排队，或被放回。今天没有号，或选中的号临时不能发                      | 不入总表，不必重交     |
+| `running` | 已经选中一个号，浏览器正在做                                              | 不入总表               |
 | `success` | 后台按精确标题核对过，`url` 是这篇文章的地址（微信草稿和民福康 url 为空） | 按 `account_id` 入总表 |
-| `failed` | 执行停了，并写了原因 | 先不入总表 |
+| `failed`  | 执行停了，并写了原因                                                      | 先不入总表             |
 
 `failed` 的常见原因写在 `error_message`：没有这个渠道的规则、额度用完、材料不全、百家号暂停、同标题已存在。登录不够不用 `failed` 表达，号上的 `login_status` 已经表达了，稿回到 `pending`。
 
@@ -134,15 +134,15 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 这些规则写在 `hooks/customer-content/channels/*.ts` 的 `publish` 字段，随 `tasks/<task_id>.md` 交给 Harness。Harness 只附着这次选中的那个 `endpoint`。一篇只提交一次。`submit` 不是 `true` 时只保存草稿。
 
-| 渠道 | 每天每号 | 发布时执行规则 |
-| --- | --- | --- |
-| 自有站 | 不限 | 先按标题查重，同标题已存在就停（`error_message: 同标题已存在`）；关联疾病由 Harness 阅读稿件后从疾病库选择；一篇只提交一次，1 篇 = 1 次浏览器提交，7 个域名由 CMC-AI 展开 |
-| 科普站 | 不限 | 规则同自有站；独立账号体系，端口 9301/9302；按标题判重，同标题不同正文也停 |
-| 搜狐 | 5 | 正文用 `text/html` 写入（不能用 `text/plain`，否则 h2 被洗掉）；编辑器显示剩余 0 篇就停（`error_message: 今日额度已用完`），不点发布；停在 `addarticle?contentStatus=1` 草稿页即为额度用完；用精确标题在后台核对，确认后才写 url；1 篇 = 2 行（www + 手机搜狐）由 CMC-AI 展开，本服务发一次 |
-| 今日头条 | 20 | title ≤30 字直接用；>30 字时用 subtitle 作为线上标题，subtitle 本身不超过 30 字，task 里没有 subtitle 就停（`error_message: 线上标题超过 30 字`）；HTML 正文原样写入，纯文本正文先 html.unescape() 再写入；编辑器显示 0 篇就停 |
-| 抖音 | 10 | 图文 title ≤20 字，超出就停（`error_message: 图文标题超过 20 字`）；话题正好 5 个；发布前校验正文不含竞品药品商品名，含则停（`error_message: 正文含竞品药名`）；url 路径必须是 `/note/<19位数字>`，核对不上就 failed |
-| 微信公众号 | 不限 | 只保存草稿，即使 submit=true 也不点发表；封面必须随稿提供，首条尺寸 1000×425，其余 1000×1000，缺封面就停（`error_message: 缺封面图`）；仅法赞 / 雷考 / 达克宁品牌可用该品牌预设封面，其他品牌不套预设；url 留空，`status = success` |
-| 百家号 | — | 暂停。不打开编辑器，直接 `status = failed`，`error_message: 百家号暂停发布`；url 形态备注：`http://baijiahao.baidu.com/s?id=<19位>`，恢复发布时用此格式 |
+| 渠道       | 每天每号 | 发布时执行规则                                                                                                                                                                                                                                                                              |
+| ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 自有站     | 不限     | 先按标题查重，同标题已存在就停（`error_message: 同标题已存在`）；关联疾病由 Harness 阅读稿件后从疾病库选择；一篇只提交一次，1 篇 = 1 次浏览器提交，7 个域名由 CMC-AI 展开                                                                                                                   |
+| 科普站     | 不限     | 规则同自有站；独立账号体系，端口 9301/9302；按标题判重，同标题不同正文也停                                                                                                                                                                                                                  |
+| 搜狐       | 5        | 正文用 `text/html` 写入（不能用 `text/plain`，否则 h2 被洗掉）；编辑器显示剩余 0 篇就停（`error_message: 今日额度已用完`），不点发布；停在 `addarticle?contentStatus=1` 草稿页即为额度用完；用精确标题在后台核对，确认后才写 url；1 篇 = 2 行（www + 手机搜狐）由 CMC-AI 展开，本服务发一次 |
+| 今日头条   | 20       | title ≤30 字直接用；>30 字时用 subtitle 作为线上标题，subtitle 本身不超过 30 字，task 里没有 subtitle 就停（`error_message: 线上标题超过 30 字`）；HTML 正文原样写入，纯文本正文先 html.unescape() 再写入；编辑器显示 0 篇就停                                                              |
+| 抖音       | 10       | 图文 title ≤20 字，超出就停（`error_message: 图文标题超过 20 字`）；话题正好 5 个；发布前校验正文不含竞品药品商品名，含则停（`error_message: 正文含竞品药名`）；url 路径必须是 `/note/<19位数字>`，核对不上就 failed                                                                        |
+| 微信公众号 | 不限     | 只保存草稿，即使 submit=true 也不点发表；封面必须随稿提供，首条尺寸 1000×425，其余 1000×1000，缺封面就停（`error_message: 缺封面图`）；仅法赞 / 雷考 / 达克宁品牌可用该品牌预设封面，其他品牌不套预设；url 留空，`status = success`                                                         |
+| 百家号     | —        | 暂停。不打开编辑器，直接 `status = failed`，`error_message: 百家号暂停发布`；url 形态备注：`http://baijiahao.baidu.com/s?id=<19位>`，恢复发布时用此格式                                                                                                                                     |
 
 民福康不在本服务的渠道表里。民福康稿的整理、两版 xlsx、人工发布和链接回传全部在 CMC-AI 侧完成，不经过 `task.enqueue`，也不出现在 `export.tasks` 里。
 
@@ -152,34 +152,34 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 **`export.accounts`** 每个号一行：
 
-| 字段 | 说明 |
-| --- | --- |
-| `account_id` | UUID |
-| `name` | 账号显示名 |
-| `channel` | 渠道名 |
-| `brand` | 品牌名 |
-| `browser_status` | `open` / `closed` |
-| `login_status` | `unknown` / `ready` / `login_required` |
-| `login_block` | `password` / `sms` / `qr` / `captcha` / `null` |
-| `login_checked_at` | ISO 8601 或 null |
-| `qr_image` | Base64 PNG，仅 `login_block = qr` 时有值，其余为 null |
+| 字段               | 说明                                                  |
+| ------------------ | ----------------------------------------------------- |
+| `account_id`       | UUID                                                  |
+| `name`             | 账号显示名                                            |
+| `channel`          | 渠道名                                                |
+| `brand`            | 品牌名                                                |
+| `browser_status`   | `open` / `closed`                                     |
+| `login_status`     | `unknown` / `ready` / `login_required`                |
+| `login_block`      | `password` / `sms` / `qr` / `captcha` / `null`        |
+| `login_checked_at` | ISO 8601 或 null                                      |
+| `qr_image`         | Base64 PNG，仅 `login_block = qr` 时有值，其余为 null |
 
 不含密码、验证码、Cookie、调试端口和进程号。
 
 **`export.tasks`** 每篇稿一行：
 
-| 字段 | 说明 |
-| --- | --- |
-| `task_id` | UUID |
-| `channel` | 渠道名（含「民福康」） |
-| `brand` | 品牌名 |
-| `title` | 稿件标题 |
-| `account_id` | 选号后填入，民福康和未选号时为 null |
-| `account_name` | 选号后填入，民福康和未选号时为 null |
-| `status` | `pending` / `running` / `success` / `failed` |
-| `url` | 文章地址，微信草稿和民福康为空字符串 |
-| `error_message` | 失败原因，成功时为 null |
-| `queued_at` | 入队时间 ISO 8601 |
+| 字段            | 说明                                         |
+| --------------- | -------------------------------------------- |
+| `task_id`       | UUID                                         |
+| `channel`       | 渠道名（含「民福康」）                       |
+| `brand`         | 品牌名                                       |
+| `title`         | 稿件标题                                     |
+| `account_id`    | 选号后填入，民福康和未选号时为 null          |
+| `account_name`  | 选号后填入，民福康和未选号时为 null          |
+| `status`        | `pending` / `running` / `success` / `failed` |
+| `url`           | 文章地址，微信草稿和民福康为空字符串         |
+| `error_message` | 失败原因，成功时为 null                      |
+| `queued_at`     | 入队时间 ISO 8601                            |
 
 CMC-AI 用账号导出来显示哪些号可以发、哪些号还差扫码或验证码。用任务导出来入总表，以及生成民福康整理表。导出接口不分页，全量返回。
 
@@ -199,50 +199,50 @@ PostgreSQL，库 `cmc_publisher`。表名带 `prefixMap.db` 前缀。非生产�
 
 文件是执行时的交接，入库之后以表为准。
 
-| 路径 | 内容 |
-| --- | --- |
-| `apps/server/tasks/` | 交给浏览器的说明。不含密码和验证码 |
-| `apps/server/results/` | 浏览器写回的原始 JSON |
-| `apps/server/data/browsers/` | 各账号的 Chrome 目录 |
-| `apps/server/data/patches/` | 这一次附着用的补丁 |
-| `apps/server/static/temp/` | 二维码和别的临时图片 |
-| `apps/server/.dsh/` | Harness 的 profile |
+| 路径                         | 内容                               |
+| ---------------------------- | ---------------------------------- |
+| `apps/server/tasks/`         | 交给浏览器的说明。不含密码和验证码 |
+| `apps/server/results/`       | 浏览器写回的原始 JSON              |
+| `apps/server/data/browsers/` | 各账号的 Chrome 目录               |
+| `apps/server/data/patches/`  | 这一次附着用的补丁                 |
+| `apps/server/static/temp/`   | 二维码和别的临时图片               |
+| `apps/server/.dsh/`          | Harness 的 profile                 |
 
 ## 组件和接口
 
-| 组件 | 位置 | 职责 |
-| --- | --- | --- |
-| HTTP | `router/register`、`router/routes` | 鉴权。一次请求只有一个 action |
-| 账号 | `hooks/channel-login` | 代填、探活、维护 `login_status` |
-| 发布 | `hooks/customer-content` | 开关浏览器、队列、出队选号、渠道提示词 |
-| 执行 | `hooks/customer-content/harness` | 附着选中的浏览器，把任务交给 Harness |
+| 组件     | 位置                               | 职责                                                  |
+| -------- | ---------------------------------- | ----------------------------------------------------- |
+| HTTP     | `router/register`、`router/routes` | 鉴权。一次请求只有一个 action                         |
+| 账号     | `hooks/channel-login`              | 代填、探活、维护 `login_status`                       |
+| 发布     | `hooks/customer-content`           | 开关浏览器、队列、出队选号、渠道提示词                |
+| 执行     | `hooks/customer-content/harness`   | 附着选中的浏览器，把任务交给 Harness                  |
 | 队列循环 | `hooks/customer-content/worker.ts` | 进程内出队。`PUBLISHER_RUNNER=0` 时不跑，接口仍可读写 |
-| 存储 | `store/tasks.ts`、`apps/tables` | PostgreSQL |
-| 配置 | `packages/configs` | `getSysConf()` |
+| 存储     | `store/tasks.ts`、`apps/tables`    | PostgreSQL                                            |
+| 配置     | `packages/configs`                 | `getSysConf()`                                        |
 
 服务监听 `127.0.0.1:3090`。调试端口不对公网开放。
 
 `POST /api/publish-action`。成功体是 `{ data: { <action>: ... } }`，失败体是 `{ error: { code, msg } }`，HTTP 仍是 200。除 `POST /api/auth/login` 和 `POST /api/auth/logout` 外，要带登录 cookie，或 `Authorization: Basic base64(app-id:app-secret)`。
 
-| 动作 | 路 | 作用 |
-| --- | --- | --- |
-| `account.create` | 账号 | 建档。同一渠道+品牌+名称已存在则报错 |
-| `account.update` | 账号 | 改登录名、密码、headless。不能改渠道和品牌 |
-| `account.remove` | 账号 | 删除。有 `pending`/`running` 任务时拒绝。先关浏览器 |
-| `account.list` | 账号 | 分页列表，支持按 channel/brand/name/login_status 过滤 |
-| `account.detail` | 账号 | 单号详情 |
-| `account.open` | 账号 | 打开这个号的浏览器（进程已在则复用） |
-| `account.close` | 账号 | 关掉浏览器。有 running 任务时拒绝 |
-| `account.login` | 账号 | 代填密码。停住时写 `login_block`；已 ready 则跳过 |
-| `account.submit-code` | 账号 | 把调用方交来的短信码或邮箱码填进去，完成后探活 |
-| `account.check` | 账号 | 只探活，不填、不发 |
-| `task.enqueue` | 发布 | 接收渠道、品牌、稿，不接收 account_id；校验必填材料 |
-| `task.queue` | 发布 | 查看当前 pending/running 队列 |
-| `task.list` | 发布 | 分页列表，支持按 status/channel/brand/title/account_id 过滤 |
-| `task.detail` | 发布 | 单篇详情（含 content_html） |
-| `task.remove` | 发布 | 删除 pending/failed 的任务；running 时拒绝 |
-| `export.accounts` | 导出 | 全量账号导出，含 qr_image |
-| `export.tasks` | 导出 | 全量任务导出（含民福康行） |
+| 动作                  | 路   | 作用                                                        |
+| --------------------- | ---- | ----------------------------------------------------------- |
+| `account.create`      | 账号 | 建档。同一渠道+品牌+名称已存在则报错                        |
+| `account.update`      | 账号 | 改登录名、密码、headless。不能改渠道和品牌                  |
+| `account.remove`      | 账号 | 删除。有 `pending`/`running` 任务时拒绝。先关浏览器         |
+| `account.list`        | 账号 | 分页列表，支持按 channel/brand/name/login_status 过滤       |
+| `account.detail`      | 账号 | 单号详情                                                    |
+| `account.open`        | 账号 | 打开这个号的浏览器（进程已在则复用）                        |
+| `account.close`       | 账号 | 关掉浏览器。有 running 任务时拒绝                           |
+| `account.login`       | 账号 | 代填密码。停住时写 `login_block`；已 ready 则跳过           |
+| `account.submit-code` | 账号 | 把调用方交来的短信码或邮箱码填进去，完成后探活              |
+| `account.check`       | 账号 | 只探活，不填、不发                                          |
+| `task.enqueue`        | 发布 | 接收渠道、品牌、稿，不接收 account_id；校验必填材料         |
+| `task.queue`          | 发布 | 查看当前 pending/running 队列                               |
+| `task.list`           | 发布 | 分页列表，支持按 status/channel/brand/title/account_id 过滤 |
+| `task.detail`         | 发布 | 单篇详情（含 content_html）                                 |
+| `task.remove`         | 发布 | 删除 pending/failed 的任务；running 时拒绝                  |
+| `export.accounts`     | 导出 | 全量账号导出，含 qr_image                                   |
+| `export.tasks`        | 导出 | 全量任务导出（含民福康行）                                  |
 
 ## 标准样例
 
@@ -494,13 +494,13 @@ CMC-AI 负责前台交互、稿件池、判重、总表和民福康整理。与�
 ```js
 // 固定发布渠道，不从后端读取
 export const PUBLISH_CHANNELS = [
-  { channel: '搜狐',      enabled: true  },
-  { channel: '今日头条',  enabled: true  },
-  { channel: '抖音',      enabled: true  },
-  { channel: '自有站',    enabled: true  },
-  { channel: '科普站',    enabled: true  },
-  { channel: '微信公众号', enabled: true  },
-  { channel: '百家号',    enabled: false }, // 暂停发布
+  { channel: '搜狐', enabled: true },
+  { channel: '今日头条', enabled: true },
+  { channel: '抖音', enabled: true },
+  { channel: '自有站', enabled: true },
+  { channel: '科普站', enabled: true },
+  { channel: '微信公众号', enabled: true },
+  { channel: '百家号', enabled: false }, // 暂停发布
 ];
 ```
 

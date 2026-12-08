@@ -1,10 +1,17 @@
-import { spawn } from 'node:child_process';
-import { existsSync, globSync, mkdirSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { browsersDir } from '@/configs/dirs.js';
+
 import type { TaskStore } from '@/store/tasks.js';
 
 const PORT_START = 9300;
@@ -32,7 +39,12 @@ function chromeCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv) {
   const names =
     platform === 'win32'
       ? ['chrome.exe']
-      : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
+      : [
+          'google-chrome',
+          'google-chrome-stable',
+          'chromium',
+          'chromium-browser',
+        ];
   const fromPath = (env.PATH ?? '')
     .split(delimiter)
     .filter(Boolean)
@@ -46,7 +58,9 @@ function chromeCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv) {
       env.PROGRAMW6432,
     ].filter((root): root is string => Boolean(root));
     return [
-      ...roots.map((root) => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe')),
+      ...roots.map((root) =>
+        join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ),
       ...fromPath,
     ];
   }
@@ -54,7 +68,10 @@ function chromeCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv) {
   if (platform === 'darwin') {
     return [
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      join(homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+      join(
+        homedir(),
+        'Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      ),
       ...fromPath,
     ];
   }
@@ -120,7 +137,8 @@ function findWindowsChrome() {
 function discoverWindowsChrome(): string | undefined {
   if (!isWsl() && process.platform !== 'win32') return undefined;
   try {
-    const output = runPowerShell(`
+    const output = runPowerShell(
+      `
 $ErrorActionPreference = 'Stop'
 $running = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'msedge.exe'" | Where-Object {
   $_.ExecutablePath -and ($_.CommandLine -notmatch '--type=')
@@ -137,8 +155,13 @@ $candidates = @(
 foreach ($path in $candidates) {
   if ($path -and (Test-Path -LiteralPath $path)) { [Console]::Out.WriteLine($path); exit 0 }
 }
-`, 10_000);
-    const path = output.split(/\r?\n/u).map((line) => line.trim()).find((line) => /^[a-z]:\\/iu.test(line));
+`,
+      10_000,
+    );
+    const path = output
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .find((line) => /^[a-z]:\\/iu.test(line));
     return path;
   } catch {
     return undefined;
@@ -233,9 +256,11 @@ async function waitForEndpoint(endpoint: string, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(versionUrl, { signal: AbortSignal.timeout(1500) });
+      const response = await fetch(versionUrl, {
+        signal: AbortSignal.timeout(1500),
+      });
       if (response.ok) {
-        const version = await response.json() as { Browser?: string };
+        const version = (await response.json()) as { Browser?: string };
         if (/chrome|chromium|edg/iu.test(version.Browser ?? '')) return;
       }
     } catch {
@@ -264,8 +289,10 @@ function isWindowsBrowser(pid: number) {
 }
 
 function usesProfile(command: string, profile: string) {
-  return command.includes(`--user-data-dir=${profile} `)
-    || command.includes(`--user-data-dir="${profile}" `);
+  return (
+    command.includes(`--user-data-dir=${profile} `) ||
+    command.includes(`--user-data-dir="${profile}" `)
+  );
 }
 
 /** Read process metadata only; all platform pages remain under Harness control. */
@@ -281,27 +308,47 @@ function accountProcesses(
       if (!/^\d+$/u.test(entry)) continue;
       try {
         const executable = readlinkSync(`/proc/${entry}/exe`);
-        if (!/\/(?:chrome|chromium|chromium-browser|google-chrome(?:-stable)?)$/u.test(executable)) continue;
+        if (
+          !/\/(?:chrome|chromium|chromium-browser|google-chrome(?:-stable)?)$/u.test(
+            executable,
+          )
+        )
+          continue;
         // Chromium can rewrite argv into a single space-separated process title.
-        const command = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll('\0', ' ');
+        const command = readFileSync(
+          `/proc/${entry}/cmdline`,
+          'utf8',
+        ).replaceAll('\0', ' ');
         if (/(?:^|\s)--type=/u.test(command)) continue;
         if (!usesProfile(command, profile)) continue;
-        const port = Number(command.match(/(?:^|\s)--remote-debugging-port=(\d+)(?:\s|$)/u)?.[1]);
+        const port = Number(
+          command.match(/(?:^|\s)--remote-debugging-port=(\d+)(?:\s|$)/u)?.[1],
+        );
         if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-          if (!options.allowMissingPort) throw new Error('账号浏览器未启用有效调试端口');
+          if (!options.allowMissingPort)
+            throw new Error('账号浏览器未启用有效调试端口');
           found.push({ pid: Number(entry), debugPort: 0, endpoint: '' });
           continue;
         }
-        found.push({ pid: Number(entry), debugPort: port, endpoint: `http://127.0.0.1:${port}` });
+        found.push({
+          pid: Number(entry),
+          debugPort: port,
+          endpoint: `http://127.0.0.1:${port}`,
+        });
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'EACCES') continue;
+        if (
+          (error as NodeJS.ErrnoException).code === 'ENOENT' ||
+          (error as NodeJS.ErrnoException).code === 'EACCES'
+        )
+          continue;
         throw error;
       }
     }
   }
   if (isWsl() || process.platform === 'win32') {
     const profileScript = `Join-Path (Join-Path $env:LOCALAPPDATA 'CMC-Publisher\\browsers') '${accountId}'`;
-    const output = runPowerShell(`
+    const output = runPowerShell(
+      `
 $ErrorActionPreference = 'Stop'
 $profile = ${profileScript}
 $found = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'msedge.exe' OR Name = 'chromium.exe'" | Where-Object {
@@ -320,14 +367,25 @@ $found = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 
   }
 })
 ConvertTo-Json -InputObject $found -Compress
-`, 10_000);
+`,
+      10_000,
+    );
     for (const item of jsonList<{ pid: number; port: number }>(output)) {
       if (!Number.isInteger(item.port) || item.port <= 0 || item.port > 65535) {
-        if (!options.allowMissingPort) throw new Error('账号浏览器调试端口无效');
-        found.push({ pid: isWsl() ? -item.pid : item.pid, debugPort: 0, endpoint: '' });
+        if (!options.allowMissingPort)
+          throw new Error('账号浏览器调试端口无效');
+        found.push({
+          pid: isWsl() ? -item.pid : item.pid,
+          debugPort: 0,
+          endpoint: '',
+        });
         continue;
       }
-      found.push({ pid: isWsl() ? -item.pid : item.pid, debugPort: item.port, endpoint: `http://127.0.0.1:${item.port}` });
+      found.push({
+        pid: isWsl() ? -item.pid : item.pid,
+        debugPort: item.port,
+        endpoint: `http://127.0.0.1:${item.port}`,
+      });
     }
   }
   return found;
@@ -341,8 +399,16 @@ function runningLinuxAccountIds() {
     if (!/^\d+$/u.test(entry)) continue;
     try {
       const executable = readlinkSync(`/proc/${entry}/exe`);
-      if (!/\/(?:chrome|chromium|chromium-browser|google-chrome(?:-stable)?)$/u.test(executable)) continue;
-      const command = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll('\0', ' ');
+      if (
+        !/\/(?:chrome|chromium|chromium-browser|google-chrome(?:-stable)?)$/u.test(
+          executable,
+        )
+      )
+        continue;
+      const command = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll(
+        '\0',
+        ' ',
+      );
       if (/(?:^|\s)--type=/u.test(command)) continue;
       const profile = command.match(/--user-data-dir=(?:"([^"]+)"|(\S+))/u);
       const dir = profile?.[1] || profile?.[2] || '';
@@ -350,7 +416,11 @@ function runningLinuxAccountIds() {
       const accountId = dir.slice(root.length).split(/[\\/]/u)[0] ?? '';
       if (ACCOUNT_ID.test(accountId)) ids.add(accountId.toLowerCase());
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'EACCES') continue;
+      if (
+        (error as NodeJS.ErrnoException).code === 'ENOENT' ||
+        (error as NodeJS.ErrnoException).code === 'EACCES'
+      )
+        continue;
       throw error;
     }
   }
@@ -359,7 +429,8 @@ function runningLinuxAccountIds() {
 
 function runningWindowsAccountIds() {
   if (!isWsl() && process.platform !== 'win32') return [];
-  const output = runPowerShell(`
+  const output = runPowerShell(
+    `
 $ErrorActionPreference = 'Stop'
 $ids = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'msedge.exe' OR Name = 'chromium.exe'" | ForEach-Object {
   $line = $_.CommandLine
@@ -368,7 +439,9 @@ $ids = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'm
   if ($match.Success) { $match.Groups[1].Value.ToLower() }
 })
 ConvertTo-Json -InputObject @($ids) -Compress
-`, 10_000);
+`,
+    10_000,
+  );
   return jsonList<string>(output).filter((id) => ACCOUNT_ID.test(id));
 }
 
@@ -387,20 +460,28 @@ function runningAccountBrowserIds() {
 
 function selectAccountBrowser(instances: AccountBrowser[]) {
   const windows = instances.filter((item) => isWindowsBrowser(item.pid));
-  const linux = instances.filter((item) => item.pid > 0 && !isWindowsBrowser(item.pid));
+  const linux = instances.filter(
+    (item) => item.pid > 0 && !isWindowsBrowser(item.pid),
+  );
   if (windows.length > 1) {
-    throw new Error('同一账号存在多个浏览器实例，请先关闭重复实例；未自动选择或切换');
+    throw new Error(
+      '同一账号存在多个浏览器实例，请先关闭重复实例；未自动选择或切换',
+    );
   }
   if (windows.length === 1) {
     for (const extra of linux) {
-      try { closeAccountBrowser(extra.pid); } catch {
+      try {
+        closeAccountBrowser(extra.pid);
+      } catch {
         // 真实浏览器已在，重复的 Linux 窗口关掉即可。
       }
     }
     return windows[0];
   }
   if (linux.length > 1) {
-    throw new Error('同一账号存在多个浏览器实例，请先关闭重复实例；未自动选择或切换');
+    throw new Error(
+      '同一账号存在多个浏览器实例，请先关闭重复实例；未自动选择或切换',
+    );
   }
   return linux[0];
 }
@@ -408,45 +489,61 @@ function selectAccountBrowser(instances: AccountBrowser[]) {
 export async function findAccountBrowser(accountId: string) {
   const instance = selectAccountBrowser(accountProcesses(accountId));
   if (instance) {
-    try { await waitForEndpoint(instance.endpoint); } catch {
-      throw new Error('已找到该账号浏览器，但调试端口无法连接；保留原实例，未另开浏览器');
+    try {
+      await waitForEndpoint(instance.endpoint);
+    } catch {
+      throw new Error(
+        '已找到该账号浏览器，但调试端口无法连接；保留原实例，未另开浏览器',
+      );
     }
   }
   return instance;
 }
 
 function windowsAccountBrowsers(accountId: string) {
-  return accountProcesses(accountId, { allowMissingPort: true })
-    .filter((item) => isWindowsBrowser(item.pid) && item.debugPort > 0);
+  return accountProcesses(accountId, { allowMissingPort: true }).filter(
+    (item) => isWindowsBrowser(item.pid) && item.debugPort > 0,
+  );
 }
 
 /** 调试端口能打开就说明窗口已经起来。进程命令行可能晚一拍，不能拿它否决已经连通的端口。 */
-async function waitForLaunchedWindowsBrowser(accountId: string, debugPort: number, pid: number) {
+async function waitForLaunchedWindowsBrowser(
+  accountId: string,
+  debugPort: number,
+  pid: number,
+) {
   const requested = `http://127.0.0.1:${debugPort}`;
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     try {
       await waitForEndpoint(requested, 800);
-      const matched = windowsAccountBrowsers(accountId).find((item) => item.debugPort === debugPort);
-      return matched ?? {
-        endpoint: requested,
-        pid: isWsl() ? -Math.abs(pid) : pid,
-        debugPort,
-      };
+      const matched = windowsAccountBrowsers(accountId).find(
+        (item) => item.debugPort === debugPort,
+      );
+      return (
+        matched ?? {
+          endpoint: requested,
+          pid: isWsl() ? -Math.abs(pid) : pid,
+          debugPort,
+        }
+      );
     } catch {
       // 申请的端口还没开始监听。
     }
     try {
       const windows = windowsAccountBrowsers(accountId);
       if (windows.length > 1) {
-        throw new Error('同一账号存在多个浏览器实例，请先关闭重复实例；未自动选择或切换');
+        throw new Error(
+          '同一账号存在多个浏览器实例，请先关闭重复实例；未自动选择或切换',
+        );
       }
       if (windows[0]) {
         await waitForEndpoint(windows[0].endpoint, 800);
         return windows[0];
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes('多个浏览器')) throw error;
+      if (error instanceof Error && error.message.includes('多个浏览器'))
+        throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
@@ -454,9 +551,14 @@ async function waitForLaunchedWindowsBrowser(accountId: string, debugPort: numbe
 }
 
 /** 关掉这个账号的浏览器进程。登录 cookie 留在该账号的配置目录里。 */
-export async function releaseAccountBrowser(store: TaskStore, accountId: string) {
+export async function releaseAccountBrowser(
+  store: TaskStore,
+  accountId: string,
+) {
   try {
-    for (const instance of accountProcesses(accountId, { allowMissingPort: true })) {
+    for (const instance of accountProcesses(accountId, {
+      allowMissingPort: true,
+    })) {
       try {
         closeAccountBrowser(instance.pid);
       } catch {
@@ -491,7 +593,11 @@ export async function closeIdleAccountBrowsers(store: TaskStore) {
 }
 
 /** All entry points recover the browser by its account profile, not a stale PID. */
-export async function ensureAccountBrowser(store: TaskStore, accountId: string, loginUrl: string) {
+export async function ensureAccountBrowser(
+  store: TaskStore,
+  accountId: string,
+  loginUrl: string,
+) {
   const active = opening.get(accountId);
   if (active) return active;
   const pending = (async () => {
@@ -501,9 +607,12 @@ export async function ensureAccountBrowser(store: TaskStore, accountId: string, 
       return existing;
     }
     const runtime = await store.getAccountRuntime(accountId);
-    const debugPort = runtime?.debug_port && !pendingPorts.has(runtime.debug_port) && await portFree(runtime.debug_port)
-      ? runtime.debug_port
-      : await allocateDebugPort(await store.usedDebugPorts());
+    const debugPort =
+      runtime?.debug_port &&
+      !pendingPorts.has(runtime.debug_port) &&
+      (await portFree(runtime.debug_port))
+        ? runtime.debug_port
+        : await allocateDebugPort(await store.usedDebugPorts());
     pendingPorts.add(debugPort);
     const opened = await openAccountBrowser({ accountId, debugPort, loginUrl });
     const confirmed = await findAccountBrowser(accountId);
@@ -514,7 +623,11 @@ export async function ensureAccountBrowser(store: TaskStore, accountId: string, 
     return confirmed;
   })();
   opening.set(accountId, pending);
-  try { return await pending; } finally { opening.delete(accountId); }
+  try {
+    return await pending;
+  } finally {
+    opening.delete(accountId);
+  }
 }
 
 export async function openAccountBrowser(input: {
@@ -535,7 +648,11 @@ async function launchAccountBrowser(input: {
   loginUrl: string;
 }) {
   const loginUrl = new URL(input.loginUrl);
-  if (!['http:', 'https:'].includes(loginUrl.protocol) || loginUrl.username || loginUrl.password) {
+  if (
+    !['http:', 'https:'].includes(loginUrl.protocol) ||
+    loginUrl.username ||
+    loginUrl.password
+  ) {
     throw new Error('登录地址必须是 HTTP(S) 地址');
   }
   const windowsChrome = discoverWindowsChrome();
@@ -573,11 +690,16 @@ if (-not $process) { throw 'Windows Chrome 没有启动' }
     if (!Number.isInteger(windowsPid) || windowsPid <= 0) {
       throw new Error('Windows Chrome 没有返回有效进程号');
     }
-    return waitForLaunchedWindowsBrowser(input.accountId, input.debugPort, windowsPid);
+    return waitForLaunchedWindowsBrowser(
+      input.accountId,
+      input.debugPort,
+      windowsPid,
+    );
   }
 
   const chrome = findChrome();
-  if (!chrome) throw new Error('当前没有正在运行的浏览器，也没有可启动的 Chrome');
+  if (!chrome)
+    throw new Error('当前没有正在运行的浏览器，也没有可启动的 Chrome');
   return openLinuxBrowser(input, chrome);
 }
 
@@ -605,7 +727,9 @@ async function openLinuxBrowser(
   });
   // spawn 的异步错误不能成为未处理事件而终止服务。
   let launchError: Error | undefined;
-  child.on('error', (error) => { launchError = error; });
+  child.on('error', (error) => {
+    launchError = error;
+  });
   child.unref();
   if (!child.pid) throw new Error('浏览器没有启动');
   const endpoint = `http://127.0.0.1:${input.debugPort}`;

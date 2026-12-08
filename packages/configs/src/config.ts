@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-
 import { CONF_FILE, env } from './env.js';
 
 import type { CONF, MEDO_ENV } from './type.js';

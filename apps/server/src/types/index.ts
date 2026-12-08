@@ -1,5 +1,5 @@
-import type { TaskStore } from '@/store/tasks.js';
 import type { AppLocale, PublishAction } from '@repo/types';
+import type { TaskStore } from '@/store/tasks.js';
 
 export type * from '@repo/types';
 

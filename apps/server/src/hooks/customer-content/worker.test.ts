@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { queueConcurrency } from '@/configs/static.js';
 import { runClaimedTask, startWorker } from './worker.js';
 
@@ -9,12 +9,16 @@ import type { TaskResult, TaskStore } from '@/store/tasks.js';
 import type { WorkerDeps } from './worker.js';
 
 const success: TaskResult = {
-  status: 'success', url: 'https://example.com/article',
-  error_message: null, remaining_quota: null,
+  status: 'success',
+  url: 'https://example.com/article',
+  error_message: null,
+  remaining_quota: null,
 };
 const failure: TaskResult = {
-  status: 'failed', url: null,
-  error_message: '编辑器异常', remaining_quota: null,
+  status: 'failed',
+  url: null,
+  error_message: '编辑器异常',
+  remaining_quota: null,
 };
 
 function fixture() {
@@ -22,32 +26,53 @@ function fixture() {
   const results: TaskResult[] = [];
   let held = false;
   const task = {
-    task_id: 'task-1', account_id: 'account-1',
-    title: '测试文章', channel: '搜狐',
+    task_id: 'task-1',
+    account_id: 'account-1',
+    title: '测试文章',
+    channel: '搜狐',
   } as PublishTaskInfo;
   const account = {
-    account_id: 'account-1', login_status: 'ready', quota_remaining: null,
+    account_id: 'account-1',
+    login_status: 'ready',
+    quota_remaining: null,
   } as PublishAccount;
   const store = {
     get: async () => task,
     getAccount: async () => account,
     getAccountCredentials: async () => null,
-    holdAccountBrowser: async () => { held = true; events.push('hold'); },
-    markBrowserClosed: async () => { held = false; events.push('close'); },
-    finish: async (_id: string, result: TaskResult) => {
-      events.push('finish'); results.push(result);
+    holdAccountBrowser: async () => {
+      held = true;
+      events.push('hold');
     },
-    markQuotaBlocked: async () => { events.push('quota'); },
-    requeueTask: async () => { events.push('requeue'); },
-    applyLoginCheck: async () => { events.push('login-required'); },
-    markAccountLoginRequired: async () => { events.push('login-hold'); },
+    markBrowserClosed: async () => {
+      held = false;
+      events.push('close');
+    },
+    finish: async (_id: string, result: TaskResult) => {
+      events.push('finish');
+      results.push(result);
+    },
+    markQuotaBlocked: async () => {
+      events.push('quota');
+    },
+    requeueTask: async () => {
+      events.push('requeue');
+    },
+    applyLoginCheck: async () => {
+      events.push('login-required');
+    },
+    markAccountLoginRequired: async () => {
+      events.push('login-hold');
+    },
   } as unknown as TaskStore;
   const deps: WorkerDeps = {
     ensureBrowser: async () => {
       events.push('open');
       return { endpoint: 'http://127.0.0.1:9300', pid: 1, debugPort: 9300 };
     },
-    releaseBrowser: async () => { await store.markBrowserClosed(account.account_id); },
+    releaseBrowser: async () => {
+      await store.markBrowserClosed(account.account_id);
+    },
     runTask: async () => success,
   };
   return { store, task, events, results, deps, isHeld: () => held };
@@ -72,7 +97,9 @@ test('failed publication preserves the browser and records the original error', 
 
 test('execution exceptions preserve the browser and finish the task as failed', async () => {
   const f = fixture();
-  f.deps.runTask = async () => { throw new Error('Harness 超时'); };
+  f.deps.runTask = async () => {
+    throw new Error('Harness 超时');
+  };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.deepEqual(f.events, ['hold', 'open', 'finish']);
   assert.equal(f.isHeld(), true);
@@ -82,7 +109,9 @@ test('execution exceptions preserve the browser and finish the task as failed', 
 
 test('browser attachment errors do not close an existing browser', async () => {
   const f = fixture();
-  f.deps.ensureBrowser = async () => { throw new Error('调试端口无法连接'); };
+  f.deps.ensureBrowser = async () => {
+    throw new Error('调试端口无法连接');
+  };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.deepEqual(f.events, ['hold', 'finish']);
   assert.equal(f.isHeld(), true);
@@ -91,7 +120,10 @@ test('browser attachment errors do not close an existing browser', async () => {
 
 test('quota exhaustion keeps the browser while preserving quota and requeue handling', async () => {
   const f = fixture();
-  f.deps.runTask = async () => ({ ...failure, error_message: '今日额度已用完' });
+  f.deps.runTask = async () => ({
+    ...failure,
+    error_message: '今日额度已用完',
+  });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.deepEqual(f.events, ['hold', 'open', 'quota', 'requeue']);
   assert.equal(f.isHeld(), true);
@@ -101,7 +133,13 @@ test('login expiry keeps the browser and stops the account through existing logi
   const f = fixture();
   f.deps.runTask = async () => ({ ...failure, error_message: '需要重新登录' });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'login-required', 'requeue', 'login-hold']);
+  assert.deepEqual(f.events, [
+    'hold',
+    'open',
+    'login-required',
+    'requeue',
+    'login-hold',
+  ]);
   assert.equal(f.isHeld(), true);
 });
 
@@ -118,7 +156,10 @@ test('owned-site failures record an error without opening or closing a browser',
 test('owned-site authentication failure holds login status and requeues without a browser', async () => {
   const f = fixture();
   f.task.channel = '自有站';
-  f.deps.publishSite = async () => ({ ...failure, error_message: '需要重新登录' });
+  f.deps.publishSite = async () => ({
+    ...failure,
+    error_message: '需要重新登录',
+  });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.deepEqual(f.events, ['login-required', 'requeue', 'login-hold']);
 });
@@ -126,8 +167,10 @@ test('owned-site authentication failure holds login status and requeues without 
 test('uncertain submission with an authentication error must not requeue automatically', async () => {
   const f = fixture();
   f.task.channel = '自有站';
-  f.deps.publishSite = async () => ({ ...failure,
-    error_message: '需要重新登录；提交状态不确定，需人工核对；不要重试' });
+  f.deps.publishSite = async () => ({
+    ...failure,
+    error_message: '需要重新登录；提交状态不确定，需人工核对；不要重试',
+  });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.deepEqual(f.events, ['finish']);
   assert.equal(f.results[0]?.status, 'failed');
@@ -135,8 +178,10 @@ test('uncertain submission with an authentication error must not requeue automat
 
 test('uncertain submission mentioning quota must not requeue automatically', async () => {
   const f = fixture();
-  f.deps.runTask = async () => ({ ...failure,
-    error_message: '额度检查失败；提交状态不确定，需人工核对；不要重试' });
+  f.deps.runTask = async () => ({
+    ...failure,
+    error_message: '额度检查失败；提交状态不确定，需人工核对；不要重试',
+  });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.deepEqual(f.events, ['hold', 'open', 'finish']);
   assert.equal(f.isHeld(), true);
@@ -144,7 +189,9 @@ test('uncertain submission mentioning quota must not requeue automatically', asy
 
 test('cleanup failure cannot overwrite a confirmed successful publication', async () => {
   const f = fixture();
-  f.deps.releaseBrowser = async () => { throw new Error('浏览器关闭失败'); };
+  f.deps.releaseBrowser = async () => {
+    throw new Error('浏览器关闭失败');
+  };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.equal(f.results[0]?.status, 'success');
   assert.equal(f.isHeld(), true);
@@ -153,7 +200,9 @@ test('cleanup failure cannot overwrite a confirmed successful publication', asyn
 test('quota synchronization failure cannot overwrite a confirmed successful publication', async () => {
   const f = fixture();
   f.deps.runTask = async () => ({ ...success, remaining_quota: 2 });
-  f.store.syncQuotaRemaining = async () => { throw new Error('配额写回失败'); };
+  f.store.syncQuotaRemaining = async () => {
+    throw new Error('配额写回失败');
+  };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.equal(f.results[0]?.status, 'success');
 });
@@ -167,45 +216,69 @@ test('result persistence failure retries the same confirmed result without rerun
     if (++calls === 1) throw new Error('结果写回失败');
     await finish(id, result);
   };
-  f.deps.runTask = async () => { publishes += 1; return success; };
+  f.deps.runTask = async () => {
+    publishes += 1;
+    return success;
+  };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
   assert.equal(publishes, 1);
   assert.deepEqual(f.results, [success]);
 });
 
-test('default worker runs five tasks and a failed task frees a slot for another account', { timeout: 5000 }, async () => {
-  assert.equal(queueConcurrency, 5);
-  const f = fixture();
-  let claimed = 0;
-  let running = 0;
-  let peak = 0;
-  const pending: Array<(result: TaskResult) => void> = [];
-  f.store.claimNext = async () => claimed < 6
-    ? ({ ...f.task, task_id: `task-${++claimed}`, account_id: `account-${claimed}` })
-    : undefined;
-  f.store.get = async (id) => ({ ...f.task, task_id: id, account_id: id.replace('task-', 'account-') });
-  f.store.getAccount = async (id) => ({ account_id: id, login_status: 'ready', quota_remaining: null } as PublishAccount);
-  f.deps.runTask = async () => {
-    running += 1;
-    peak = Math.max(peak, running);
-    return new Promise<TaskResult>((resolve) => {
-      pending.push((result) => { running -= 1; resolve(result); });
+test(
+  'default worker runs five tasks and a failed task frees a slot for another account',
+  { timeout: 5000 },
+  async () => {
+    assert.equal(queueConcurrency, 5);
+    const f = fixture();
+    let claimed = 0;
+    let running = 0;
+    let peak = 0;
+    const pending: Array<(result: TaskResult) => void> = [];
+    f.store.claimNext = async () =>
+      claimed < 6
+        ? {
+            ...f.task,
+            task_id: `task-${++claimed}`,
+            account_id: `account-${claimed}`,
+          }
+        : undefined;
+    f.store.get = async (id) => ({
+      ...f.task,
+      task_id: id,
+      account_id: id.replace('task-', 'account-'),
     });
-  };
-  const stop = startWorker(f.store, f.deps);
-  try {
-    await setImmediate();
-    assert.equal(claimed, 5);
-    assert.equal(running, 5);
-    pending.shift()!(failure);
-    await setImmediate();
-    assert.equal(claimed, 6);
-    assert.equal(running, 5);
-    assert.equal(peak, 5);
-    assert.equal(f.results[0]?.status, 'failed');
-  } finally {
-    stop();
-    for (const resolve of pending) resolve(success);
-    await setImmediate();
-  }
-});
+    f.store.getAccount = async (id) =>
+      ({
+        account_id: id,
+        login_status: 'ready',
+        quota_remaining: null,
+      }) as PublishAccount;
+    f.deps.runTask = async () => {
+      running += 1;
+      peak = Math.max(peak, running);
+      return new Promise<TaskResult>((resolve) => {
+        pending.push((result) => {
+          running -= 1;
+          resolve(result);
+        });
+      });
+    };
+    const stop = startWorker(f.store, f.deps);
+    try {
+      await setImmediate();
+      assert.equal(claimed, 5);
+      assert.equal(running, 5);
+      pending.shift()!(failure);
+      await setImmediate();
+      assert.equal(claimed, 6);
+      assert.equal(running, 5);
+      assert.equal(peak, 5);
+      assert.equal(f.results[0]?.status, 'failed');
+    } finally {
+      stop();
+      for (const resolve of pending) resolve(success);
+      await setImmediate();
+    }
+  },
+);

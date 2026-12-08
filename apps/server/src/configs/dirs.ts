@@ -46,7 +46,14 @@ export function harnessLogFile(taskId: string, date = new Date()) {
 }
 
 /** pnpm 的无扩展名 shim 和 dsh.cmd 都不能被 Node 直接 spawn。入口脚本由当前 node 启动。 */
-export const dshBin = join(root, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+export const dshBin = join(
+  root,
+  'node_modules',
+  '@deepseek-ai',
+  'dsh',
+  'lib',
+  'bin.js',
+);
 export const browserPatch = join(root, 'harness', 'browser.cordis.yml');
 
 /** 全局目录配置 */

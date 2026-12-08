@@ -300,7 +300,11 @@ export type PublishAction = {
     };
   };
   'task.reorder': {
-    req: { task_id: string; direction: 'up' | 'down' | 'top'; neighbor_id?: string };
+    req: {
+      task_id: string;
+      direction: 'up' | 'down' | 'top';
+      neighbor_id?: string;
+    };
     resp: PublishAction['task.queue']['resp'];
   };
   'task.list': {

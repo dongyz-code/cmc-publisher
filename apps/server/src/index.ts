@@ -1,6 +1,5 @@
 import { mkdirSync } from 'node:fs';
 import { pickObj } from '@m170/utils/node';
-
 import { buildApp } from './app.js';
 import { dataDir } from './configs/dirs.js';
 import { ROOT } from './configs/env.js';

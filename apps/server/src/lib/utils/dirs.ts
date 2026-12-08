@@ -105,6 +105,8 @@ export async function removeDatedDirs(dir: string, keepDay = 3) {
   } catch {
     return;
   }
-  const expired = names.filter((name) => /^\d{4}-\d{2}-\d{2}$/u.test(name) && name <= dateStr);
+  const expired = names.filter(
+    (name) => /^\d{4}-\d{2}-\d{2}$/u.test(name) && name <= dateStr,
+  );
   await Promise.all(expired.map((name) => fse.remove(join(dir, name))));
 }

@@ -13,14 +13,22 @@ import type { SitePublishDeps } from './site-api.js';
 
 function fixture(t: TestContext) {
   const task = {
-    task_id: randomUUID(), title: '失眠的应对方法', brand: '', submit: true,
-    content_html: '<h2 style="font-weight:700">失眠</h2><p>正文<strong>重点</strong></p>',
-    content_text: '', file_path: null, summary: null,
+    task_id: randomUUID(),
+    title: '失眠的应对方法',
+    brand: '',
+    submit: true,
+    content_html:
+      '<h2 style="font-weight:700">失眠</h2><p>正文<strong>重点</strong></p>',
+    content_text: '',
+    file_path: null,
+    summary: null,
   } as PublishTaskInfo;
   const account = { account_id: 'account-1' } as PublishAccount;
   const store = {
     getAccountCredentials: async () => ({
-      login_url: 'https://example.test/admin/login', login_name: 'test', password: 'test',
+      login_url: 'https://example.test/admin/login',
+      login_name: 'test',
+      password: 'test',
     }),
   } as unknown as TaskStore;
   const calls: Array<{ path: string; body: any }> = [];
@@ -34,13 +42,20 @@ function fixture(t: TestContext) {
       const body = JSON.parse(String(init?.body));
       assert.ok(init?.signal, 'every request must have a deadline');
       calls.push({ path, body });
-      if (path.endsWith('/auth/login')) return Response.json({ data: { token: 'test-token' } });
-      if (path.endsWith('/wiki/list')) return Response.json({ data: {
-        list: created ? [{ id: 'article-1', title: task.title }] : [],
-      } });
-      if (path.endsWith('/disease/options')) return Response.json({ data: {
-        picklist: { disease: [{ id: 'disease-1', name: '失眠' }] },
-      } });
+      if (path.endsWith('/auth/login'))
+        return Response.json({ data: { token: 'test-token' } });
+      if (path.endsWith('/wiki/list'))
+        return Response.json({
+          data: {
+            list: created ? [{ id: 'article-1', title: task.title }] : [],
+          },
+        });
+      if (path.endsWith('/disease/options'))
+        return Response.json({
+          data: {
+            picklist: { disease: [{ id: 'disease-1', name: '失眠' }] },
+          },
+        });
       if (body.add) created = true;
       return Response.json({ data: { ok: true } });
     },
@@ -53,9 +68,13 @@ function fixture(t: TestContext) {
         assert.match(prompt, /office_render.*标题层级/);
         assert.match(prompt, /对应层级的 h1-h6/);
       }
-      writeFileSync(join(resultsDir, `wiki-${task.task_id}.json`), JSON.stringify({
-        diseases: ['失眠'], content_html: preparedHtml,
-      }));
+      writeFileSync(
+        join(resultsDir, `wiki-${task.task_id}.json`),
+        JSON.stringify({
+          diseases: ['失眠'],
+          content_html: preparedHtml,
+        }),
+      );
       const workspace = options!.workspace!;
       workspaces.add(workspace);
       return { code: 0, detail: '', answer: '', workspace };
@@ -67,12 +86,22 @@ function fixture(t: TestContext) {
       rmdirSync(workspace);
     }
     rmSync(join(resultsDir, `wiki-${task.task_id}.json`), { force: true });
-    rmSync(join(dataDir, 'prepared', `wiki-${task.task_id}.json`), { force: true });
+    rmSync(join(dataDir, 'prepared', `wiki-${task.task_id}.json`), {
+      force: true,
+    });
   });
   return {
-    task, account, store, calls, deps,
-    setCreated: (value: boolean) => { created = value; },
-    setHtml: (value: string) => { preparedHtml = value; },
+    task,
+    account,
+    store,
+    calls,
+    deps,
+    setCreated: (value: boolean) => {
+      created = value;
+    },
+    setHtml: (value: string) => {
+      preparedHtml = value;
+    },
     harnessCalls: () => harnessCalls,
     run: () => publishOwnedSite(store, task, account, deps),
   };
@@ -83,7 +112,10 @@ test('owned-site API preserves headings and formatting and returns seven links',
   const result = await f.run();
   assert.equal(result.status, 'success');
   assert.equal(result.url?.split('\n').length, 7);
-  assert.equal(f.calls.find((call) => call.body.add)?.body.add.content, f.task.content_html);
+  assert.equal(
+    f.calls.find((call) => call.body.add)?.body.add.content,
+    f.task.content_html,
+  );
   assert.equal(f.calls.filter((call) => call.body.add).length, 1);
   assert.equal(f.calls.filter((call) => call.body.publish).length, 1);
 });
@@ -111,7 +143,8 @@ test('transient read failure retries once and then proceeds', async (t) => {
   const fetch = f.deps.fetch!;
   let reads = 0;
   f.deps.fetch = async (url, init) => {
-    if (String(url).endsWith('/wiki/list') && ++reads === 1) return new Response('', { status: 503 });
+    if (String(url).endsWith('/wiki/list') && ++reads === 1)
+      return new Response('', { status: 503 });
     return fetch(url, init);
   };
   assert.equal((await f.run()).status, 'success');
@@ -121,7 +154,10 @@ test('transient read failure retries once and then proceeds', async (t) => {
 test('HTTP authentication failure stops before AI or write operations', async (t) => {
   const f = fixture(t);
   let requests = 0;
-  f.deps.fetch = async () => { requests += 1; return new Response('', { status: 401 }); };
+  f.deps.fetch = async () => {
+    requests += 1;
+    return new Response('', { status: 401 });
+  };
   assert.equal((await f.run()).error_message, '需要重新登录');
   assert.equal(requests, 1);
   assert.equal(f.harnessCalls(), 0);
@@ -130,8 +166,10 @@ test('HTTP authentication failure stops before AI or write operations', async (t
 test('malformed article list never counts as an empty duplicate check', async (t) => {
   const f = fixture(t);
   const fetch = f.deps.fetch!;
-  f.deps.fetch = async (url, init) => String(url).endsWith('/wiki/list')
-    ? Response.json({ data: {} }) : fetch(url, init);
+  f.deps.fetch = async (url, init) =>
+    String(url).endsWith('/wiki/list')
+      ? Response.json({ data: {} })
+      : fetch(url, init);
   assert.match((await f.run()).error_message!, /列表返回格式无效/);
   assert.equal(f.harnessCalls(), 0);
 });
@@ -141,7 +179,10 @@ test('uncertain save never retries the mutation or proceeds to publication', asy
   const fetch = f.deps.fetch!;
   let writes = 0;
   f.deps.fetch = async (url, init) => {
-    if (JSON.parse(String(init?.body)).add) { writes += 1; throw new Error('connection reset'); }
+    if (JSON.parse(String(init?.body)).add) {
+      writes += 1;
+      throw new Error('connection reset');
+    }
     return fetch(url, init);
   };
   const result = await f.run();
@@ -156,7 +197,10 @@ test('uncertain publish request is sent only once', async (t) => {
   const fetch = f.deps.fetch!;
   let writes = 0;
   f.deps.fetch = async (url, init) => {
-    if (JSON.parse(String(init?.body)).publish) { writes += 1; return new Response('', { status: 502 }); }
+    if (JSON.parse(String(init?.body)).publish) {
+      writes += 1;
+      return new Response('', { status: 502 });
+    }
     return fetch(url, init);
   };
   assert.match((await f.run()).error_message!, /提交状态不确定/);
@@ -183,7 +227,8 @@ test('uploaded manuscript uses rendered heading structure without a browser', as
   t.after(() => rmSync(manuscript, { force: true }));
   f.task.file_path = manuscript;
   f.task.content_html = '';
-  const html = '<h2>失眠的表现</h2><p>正文</p><h3>应对方法</h3><ul><li>重点</li></ul>';
+  const html =
+    '<h2>失眠的表现</h2><p>正文</p><h3>应对方法</h3><ul><li>重点</li></ul>';
   f.setHtml(html);
   assert.equal((await f.run()).status, 'success');
   assert.equal(f.calls.find((call) => call.body.add)?.body.add.content, html);
