@@ -62,9 +62,17 @@ curl -s -c /tmp/publisher.cookie http://127.0.0.1:3090/api/auth/login \
   -d '{"username":"medomino","password":"<authorization.admin.password>"}'
 ```
 
-一个渠道账号对应一份独立的 Chrome 用户目录和调试端口。`account.open` 打开它，发布任务通过 browser-use 的 attach 附着上去，不会和别的账号共用登录态。队列按账号串行：同一个账号有任务在执行时，它后面的任务继续排队；把 `PUBLISHER_QUEUE_CONCURRENCY` 调大之后，不同账号可以同时执行。
+一个渠道账号对应一份独立的 Chrome 用户目录和调试端口。`account.open` 打开它，发布任务通过 browser-use 的 attach 附着上去，不会和别的账号共用登录态。队列默认最多同时执行 5 个不同账号的任务，可通过 `PUBLISHER_QUEUE_CONCURRENCY` 覆盖；同一个账号仍然串行。
+
+浏览器渠道发布失败或执行异常时，任务按原协议记录错误，浏览器保留现场等待人工处理，该账号暂停接收新任务，其他账号继续执行。服务重启也保留这些窗口。处理后调用 `account.close` 关闭浏览器并解除暂停；如需重新登录，完成登录并核对为 `ready` 后再继续。成功任务会先关闭浏览器，再结束任务并释放账号；清理和发布后配额同步失败不改写已确认的发布结果。登录失效、额度用完仍沿用原有回队逻辑，提交状态不确定时禁止自动回队。
 
 账号浏览器由 publisher 后端所在系统直接启动，自动搜索 Windows、macOS、Linux 和 WSL 中的 Chrome/Chromium 安装路径、`PATH` 和 Playwright 浏览器缓存。缓存默认位于 Linux/macOS 的 `~/.cache/ms-playwright` 或 Windows 的 `%LOCALAPPDATA%/ms-playwright`。WSL 后端使用 WSL 内可执行的 Linux Chrome/Chromium。账号登录由 CMC-AI 会话驱动；登录名、密码、手机号和验证码只在当前请求中短暂使用。扫码二维码和手机确认状态由 publisher 返回 CMC-AI。
+
+短信发送前保留用户确认：平台页面已指定绑定手机号时，登录会话返回 `stage: "confirm_sms"`、`required_action: "confirm_sms"`。CMC-AI 显示“确认发送验证码”按钮，不显示手机号输入框；用户确认后，调用 `account.login.respond`，携带当前 `account_id`、`session_id`、`pending_request_id`、`version` 和 `confirmed: true`，无需传 `value` 或 `login_name`。后端才让 Harness 点击一次发送，确认发送成功后转为 `provide_code`。只有平台需要填写或选择手机号时才返回 `provide_phone`，沿用 `value` 提交手机号；已有发送成功提示或倒计时时不重复发送。
+
+自有站正文保留上游 HTML 的标题层级和样式，不再将 `h1`～`h6` 转为普通段落。上传 Word/PDF 时，Harness 按原稿识别标题层级并恢复 HTML 排版；原稿没有标题时不新增标题。
+
+自有站发布不启动、附着或关闭账号浏览器。Harness 只负责读稿及疾病选择，整理结果缓存到 `data/prepared/`；同一任务重试时复用，稿件或疾病库变化后失效。提交走后台 API，每次请求超时 30 秒；只读查询的网络错误或临时服务错误最多恢复一次，新增及上架只发送一次，写入后无法确认结果时报告“提交状态不确定，需人工核对；不要重试”。已有同标题记录时停止，不自动覆盖或接管该文章。当前没有对自有站整条链路做真实耗时压测，首次 Word/PDF 的 AI 阅读时间仍然存在。
 
 ```sh
 curl -s -b /tmp/publisher.cookie http://127.0.0.1:3090/api/publish-action \

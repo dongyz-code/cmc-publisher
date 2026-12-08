@@ -117,7 +117,7 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 发布前乐观扣减：若 `quota_remaining` 不为 null，提前减 1（最低到 0）。发布后以 Harness 观测到的编辑器剩余篇数矫正：若结果带回 `remaining_quota`，直接覆盖 `quota_remaining`。编辑器报额度用完（`error_message` 含「额度」字样）时，记录 `quota_blocked_at` 时刻戳，任务放回 `pending`；该账号当天不再进入候选，第二天北京时间 00:00 后重置。
 
-同一号同时只有一篇 `running`。不同的号可以同时发，并发数是 `PUBLISHER_QUEUE_CONCURRENCY`，默认 1。
+同一号同时只有一篇 `running`。不同的号可以同时发，并发数是 `PUBLISHER_QUEUE_CONCURRENCY`，默认 5。发布失败或异常时保留浏览器现场，用 `browser_hold` 暂停该账号分配；人工调用 `account.close` 后解除。其他账号继续执行，服务重启也不关闭保留的现场。
 
 执行结束后任务只更新这几项：`account_id`、`account_name`、`url`、`status`、`error_message`。
 

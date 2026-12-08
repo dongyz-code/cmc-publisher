@@ -44,6 +44,7 @@ function actionFor(session: LoginSessionRecord): LoginRequiredAction {
   switch (session.stage) {
     case 'request_password': return 'provide_password';
     case 'request_phone': return 'provide_phone';
+    case 'confirm_sms': return 'confirm_sms';
     case 'request_code': return 'provide_code';
     case 'waiting_qr_scan': return 'scan_qr';
     case 'waiting_phone_confirm': return 'confirm_on_phone';
@@ -261,8 +262,9 @@ async function transitionFromHarness(
     nextAction !== 'solve_captcha' &&
     !(action === 'start' && (
       result.action_result === 'not_applicable' ||
-      ['provide_password', 'provide_phone', 'scan_qr', 'confirm_on_phone', 'select_account', 'unsupported_challenge'].includes(result.next_action)
-    ))
+      ['provide_password', 'provide_phone', 'confirm_sms', 'scan_qr', 'confirm_on_phone', 'select_account', 'unsupported_challenge'].includes(result.next_action)
+    )) &&
+    !(['start', 'respond_password', 'request_sms'].includes(action) && nextAction === 'confirm_sms')
   ) {
     throw new ApiError(result.error_message || '平台页面没有确认本次登录操作已完成');
   }
@@ -302,6 +304,7 @@ async function transitionFromHarness(
   }> = {
     provide_password: { stage: 'request_password', block: 'password', message: '平台要求账号密码，请输入平台登录名和本次登录密码' },
     provide_phone: { stage: 'request_phone', block: 'sms', message: '平台需要手机号接收短信验证码，请输入手机号继续' },
+    confirm_sms: { stage: 'confirm_sms', block: 'sms', message: '平台需要短信验证，请确认向当前账号绑定的手机号发送验证码' },
     provide_code: { stage: 'request_code', block: 'sms', message: '平台已发送短信验证码，请输入收到的验证码' },
     scan_qr: { stage: 'waiting_qr_scan', block: 'qr', message: `请使用${scanApp(account.channel) ?? '平台 App'}扫描下方登录二维码` },
     confirm_on_phone: { stage: 'waiting_phone_confirm', block: 'qr', message: `请在${scanApp(account.channel) ?? '对应平台'} App 确认登录` },
@@ -369,7 +372,7 @@ async function advance(store: TaskStore, session: LoginSessionRecord) {
 
 function loginRequestAction(stage: string): LoginHarnessRequest['action'] {
   if (stage === 'request_password') return 'respond_password';
-  if (stage === 'request_phone') return 'request_sms';
+  if (stage === 'request_phone' || stage === 'confirm_sms') return 'request_sms';
   if (stage === 'request_code') return 'respond_code';
   if (stage === 'select_account') return 'select_account';
   throw new ApiError('当前登录步骤不需要提交输入');
@@ -443,14 +446,13 @@ export async function getLoginSessionStatus(store: TaskStore, body: { account_id
 
 export async function respondLoginSession(store: TaskStore, body: {
   account_id?: unknown; session_id?: unknown; pending_request_id?: unknown;
-  version?: unknown; value?: unknown; login_name?: unknown;
+  version?: unknown; value?: unknown; login_name?: unknown; confirmed?: unknown;
 }) {
   const accountId = requiredText(body?.account_id);
   const sessionId = requiredText(body?.session_id);
   const pendingId = requiredText(body?.pending_request_id);
-  if (!Number.isInteger(body?.version) || typeof body?.value !== 'string' || !body.value) throw new ApiError('参数异常');
+  if (!Number.isInteger(body?.version)) throw new ApiError('参数异常');
   if (body.login_name != null && typeof body.login_name !== 'string') throw new ApiError('参数异常');
-  const value = body.value;
   return lockAccount(accountId, async () => {
     let session = await store.getLoginSession(accountId);
     if (!session || session.session_id !== sessionId) throw new ApiError('登录会话不存在或已失效');
@@ -459,6 +461,12 @@ export async function respondLoginSession(store: TaskStore, body: {
       session = await recover(store, session);
       return snapshot(store, session);
     }
+    if (session.stage === 'confirm_sms') {
+      if (body.confirmed !== true) throw new ApiError('请先确认发送短信验证码');
+    } else if (typeof body.value !== 'string' || !body.value) {
+      throw new ApiError('参数异常');
+    }
+    const value = typeof body.value === 'string' ? body.value : '';
     const account = await store.getAccount(accountId);
     const runtime = await store.getAccountRuntime(accountId);
     if (!account || !runtime?.endpoint) throw new ApiError('账号浏览器已关闭，请重新开始登录');
@@ -495,19 +503,21 @@ export async function respondLoginSession(store: TaskStore, body: {
         });
         return snapshot(store, session);
       }
-    } else if (session.stage === 'request_phone') {
-      if (!/^\+?[\d\s()-]{6,24}$/u.test(value.trim())) {
+    } else if (session.stage === 'request_phone' || session.stage === 'confirm_sms') {
+      const requestStage = session.stage;
+      const phone = requestStage === 'request_phone' ? value.trim() : undefined;
+      if (phone !== undefined && !/^\+?[\d\s()-]{6,24}$/u.test(phone)) {
         throw new ApiError('请输入有效的手机号');
       }
       const requesting = await save(store, session, { stage: 'requesting_code', pending_request_id: null, message: '正在向平台请求短信验证码', scan_app: null });
       try {
-        const transition = await transitionFromHarness(store, requesting, action, undefined, value.trim(), [value]);
+        const transition = await transitionFromHarness(store, requesting, action, undefined, phone, phone ? [phone] : []);
         return snapshot(store, transition.session, transition.facts);
       } catch (error) {
         const current = (await store.getLoginSession(accountId))!;
         const retry = await save(store, current, {
           status: 'active',
-          stage: 'request_phone',
+          stage: requestStage,
           pending_request_id: randomUUID(),
           message: `短信请求失败：${safeActionError(error, [value])}`,
           scan_app: null,

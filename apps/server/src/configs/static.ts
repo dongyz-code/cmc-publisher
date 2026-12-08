@@ -10,7 +10,7 @@ export const runProfile = 'publisher-run';
 export const taskTimeoutMs = Number(process.env.PUBLISHER_TASK_TIMEOUT_MS || 15 * 60 * 1000);
 
 /** 同时执行的发布数。同一个账号仍然只会跑一条。 */
-export const queueConcurrency = Math.max(
-  1,
-  Number(process.env.PUBLISHER_QUEUE_CONCURRENCY || 1),
-);
+const configuredConcurrency = Number(process.env.PUBLISHER_QUEUE_CONCURRENCY || 5);
+export const queueConcurrency = Number.isSafeInteger(configuredConcurrency) && configuredConcurrency > 0
+  ? configuredConcurrency
+  : 5;

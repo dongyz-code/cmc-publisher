@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { browserArtifactDir, resultsDir } from '@/configs/dirs.js';
+import { browserArtifactDir, dataDir, resultsDir } from '@/configs/dirs.js';
 import { taskTimeoutMs } from '@/configs/static.js';
 import { LOGIN_REQUIRED } from '@/hooks/channel-login/phrase.js';
 import { spawnHarness } from '@/hooks/customer-content/harness/run-task.js';
@@ -18,6 +18,12 @@ type WikiRow = {
   id: string;
   title: string;
   status?: string;
+};
+
+export type SitePublishDeps = {
+  runHarness?: typeof spawnHarness;
+  fetch?: typeof fetch;
+  requestTimeoutMs?: number;
 };
 
 /** 接口根地址取登录页的源站，不使用查询参数里的 token。 */
@@ -93,7 +99,25 @@ function parseWikiChoice(raw: string) {
 }
 
 /** 上游只给标题、品牌、HTML 或原始稿件。疾病和缺的正文由与其他渠道相同的 Harness 读稿后确定。 */
-async function chooseFromManuscript(task: PublishTaskInfo, diseases: Disease[], endpoint: string) {
+async function chooseFromManuscript(task: PublishTaskInfo, diseases: Disease[], deps: SitePublishDeps) {
+  // 缓存只包含稿件整理结果，不包含认证信息；任务、稿件或疾病库变化时失效。
+  const cacheDir = join(dataDir, 'prepared');
+  const cachePath = join(cacheDir, `wiki-${task.task_id}.json`);
+  const fingerprint = createHash('sha256')
+    .update('wiki-headings-v1')
+    .update(JSON.stringify([task.title, task.brand, task.content_html, task.content_text, diseases]))
+    .update(task.file_path ? readFileSync(task.file_path) : '')
+    .digest('hex');
+  try {
+    const cached = JSON.parse(readFileSync(cachePath, 'utf8'));
+    if (cached.fingerprint === fingerprint) {
+      const choice = parseWikiChoice(JSON.stringify(cached.choice));
+      if ((!task.file_path || task.content_html.trim() || choice.content_html)
+        && wikiDiseaseIds(choice.diseases, diseases).length) return choice;
+    }
+  } catch {
+    // 缓存缺失、损坏或不再匹配时重新读稿。
+  }
   const workspace = browserArtifactDir(`wiki-${task.task_id}`);
   mkdirSync(resultsDir, { recursive: true });
   const choicePath = join(resultsDir, `wiki-${task.task_id}.json`);
@@ -104,30 +128,38 @@ async function chooseFromManuscript(task: PublishTaskInfo, diseases: Disease[], 
     : `HTML 正文：\n${task.content_html}\n\n纯文本正文：\n${task.content_text}`;
   const needHtml = Boolean(task.file_path) && !task.content_html.trim();
   const fields = needHtml
-    ? 'JSON 只有 diseases 和 content_html 两个键。content_html 只由 p 标签组成，原稿一段对应一个 p，文字照录。'
+    ? 'JSON 只有 diseases 和 content_html 两个键。content_html 保留原稿正文的标题层级和排版：原稿中的标题使用对应层级的 h1-h6，普通段落使用 p；保留加粗、斜体、列表和表格等原有结构，文字照录。'
     : 'JSON 只有 diseases 一个键，不要写 content_html。';
   const sample = needHtml
-    ? '{"diseases":["失眠"],"content_html":"<p>原稿第一段。</p><p>原稿第二段。</p>"}'
+    ? '{"diseases":["失眠"],"content_html":"<h2>原稿小标题</h2><p>原稿第一段。</p><h3>原稿下级标题</h3><p>原稿第二段。</p>"}'
     : '{"diseases":["失眠"]}';
-  const prompt = `这篇稿与发布到其他渠道时是同一份原始文件。先加载 office 技能。PDF 用 office_render 阅读每一页。Word 用 office_convert 转成 txt 后按段落读取。不要在浏览器里打开本地文件，不要用命令行抽取，不要搜索网页，不要读发布服务的源码。
+  const prompt = `这篇稿与发布到其他渠道时是同一份原始文件。先加载 office 技能。PDF 用 office_render 阅读每一页的文字和排版。Word 用 office_convert 转成 txt 后按段落读取，再用 office_render 核对原稿的标题层级和排版，不能只依据纯文本抹平标题样式。不要在浏览器里打开本地文件，不要用命令行抽取，不要搜索网页，不要读发布服务的源码。
 疾病库在当前目录的 diseases.txt，每行一个名称。${source}
 标题：${task.title}
 品牌：${task.brand || '未指定'}
 只选择原稿正文里写出的疾病库名称，可以多选。原稿没有写出的名称不要选，不要根据标题或正文推测。
 不要操作已经打开的后台页面，不要在页面里保存或发布。
 ${fields}
-不要使用 h1、h2 或其他标题标签，不要改写，不要补充原稿没有的句子，不要把段内词语拆成标题。
+标题层级和样式以原稿为准，不要把原稿标题降为普通段落，不要改写，不要补充原稿没有的句子，不要把段内词语拆成标题。示例中的标题标签只说明结构，原稿没有标题就不要新增标题。
 只把一个合法 JSON 对象写到 ${choicePath}。不要 Markdown，不要省略号。下面只说明 JSON 形状，疾病名和段落换成本稿原文：
 ${sample}
 写完后立即结束。`;
-  const result = await spawnHarness(`wiki-${task.task_id}`, endpoint, prompt, {
+  const result = await (deps.runHarness ?? spawnHarness)(`wiki-${task.task_id}`, '', prompt, {
     workspace,
+    textOnly: true,
     timeoutMs: taskTimeoutMs,
     timeoutMessage: '读稿超时，请重试',
   });
   if (!existsSync(choicePath)) throw new Error(result.detail || '未能从稿件确定关联疾病');
   const choice = parseWikiChoice(readFileSync(choicePath, 'utf8'));
   if (needHtml && !choice.content_html) throw new Error('未能从稿件得到正文');
+  wikiDiseaseIds(choice.diseases, diseases);
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(cachePath, JSON.stringify({ fingerprint, choice }), 'utf8');
+  } catch {
+    console.error('cache prepared manuscript failed', task.task_id);
+  }
   return choice;
 }
 
@@ -148,50 +180,62 @@ function escapeHtml(value: string) {
     .replaceAll('>', '&gt;');
 }
 
-/** 百科编辑器把 h1、h2 画成红色删除线。正文只保留段落。 */
-export function editorParagraphs(html: string) {
-  return html.replace(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/giu, '<p>$1</p>');
-}
-
 type Envelope<T> = {
   data?: T;
   error?: { code?: string; msg?: string };
 };
 
-async function postJson<T>(origin: string, path: string, body: unknown, token?: string): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(new URL(path, origin), {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(token ? { token } : {}),
-      },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new Error('自有站接口无法连接');
+class SiteRequestError extends Error {
+  constructor(message: string, readonly retryable = false) { super(message); }
+}
+
+async function postJson<T>(
+  deps: SitePublishDeps, origin: string, path: string, body: unknown,
+  token?: string, readOnly = false,
+): Promise<T> {
+  // 只读查询允许恢复一次。新增、上架及认证均只发送一次，防止超时后重复提交。
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const response = await (deps.fetch ?? fetch)(new URL(path, origin), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { token } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(deps.requestTimeoutMs ?? 30_000),
+      });
+      if (response.status === 401 || response.status === 403) throw new SiteRequestError(LOGIN_REQUIRED);
+      if (!response.ok) {
+        throw new SiteRequestError(`自有站接口 HTTP ${response.status}`,
+          response.status === 429 || response.status >= 500);
+      }
+      let payload: Envelope<T> | T;
+      try {
+        payload = await response.json() as Envelope<T> | T;
+      } catch {
+        throw new SiteRequestError('自有站接口返回无法解析', true);
+      }
+      if (payload && typeof payload === 'object' && 'error' in payload && payload.error) {
+        const code = String(payload.error.code ?? '');
+        if (code === '401' || code === '403') throw new SiteRequestError(LOGIN_REQUIRED);
+        throw new SiteRequestError(payload.error.msg || '自有站接口失败');
+      }
+      if (payload && typeof payload === 'object' && 'data' in payload && payload.data != null) {
+        return payload.data;
+      }
+      return payload as T;
+    } catch (error) {
+      const failure = error instanceof SiteRequestError ? error
+        : new SiteRequestError('自有站接口无法连接或请求超时', true);
+      if (!readOnly || attempt >= 1 || !failure.retryable) throw failure;
+    }
   }
-  let payload: Envelope<T> | T;
-  try {
-    payload = await response.json() as Envelope<T> | T;
-  } catch {
-    throw new Error('自有站接口返回无法解析');
-  }
-  if (payload && typeof payload === 'object' && 'error' in payload && payload.error) {
-    const code = payload.error.code ?? '';
-    if (code === '401' || code === '403') throw new Error(LOGIN_REQUIRED);
-    throw new Error(payload.error.msg || '自有站接口失败');
-  }
-  if (payload && typeof payload === 'object' && 'data' in payload && payload.data) {
-    return payload.data;
-  }
-  return payload as T;
 }
 
 /** 后台登录页提交的是 sha256(用户名 + 密码)，不是明文。 */
-async function login(origin: string, username: string, password: string) {
-  const result = await postJson<{ token?: string }>(origin, '/api/admin/auth/login', {
+async function login(deps: SitePublishDeps, origin: string, username: string, password: string) {
+  const result = await postJson<{ token?: string }>(deps, origin, '/api/admin/auth/login', {
     username,
     password: createHash('sha256').update(`${username}${password}`).digest('hex'),
   });
@@ -199,12 +243,13 @@ async function login(origin: string, username: string, password: string) {
   return result.token;
 }
 
-async function listExact(origin: string, token: string, title: string) {
-  const result = await postJson<{ list?: WikiRow[] }>(origin, '/api/science/wiki/list', {
+async function listExact(deps: SitePublishDeps, origin: string, token: string, title: string) {
+  const result = await postJson<{ list?: WikiRow[] }>(deps, origin, '/api/science/wiki/list', {
     keyword: title,
     limit: [0, 200],
-  }, token);
-  return (result.list ?? []).filter((item) => item.title === title);
+  }, token, true);
+  if (!Array.isArray(result?.list)) throw new Error('自有站文章列表返回格式无效');
+  return result.list.filter((item) => item.title === title);
 }
 
 /** 自有站不走浏览器。保存健康百科后直接上架，并用文章 ID 拼出 7 个固定站点链接。 */
@@ -212,7 +257,7 @@ export async function publishOwnedSite(
   store: TaskStore,
   task: PublishTaskInfo,
   account: PublishAccount,
-  endpoint: string,
+  deps: SitePublishDeps = {},
 ): Promise<TaskResult> {
   const failed = (error_message: string): TaskResult => ({
     status: 'failed',
@@ -220,6 +265,7 @@ export async function publishOwnedSite(
     error_message,
     remaining_quota: null,
   });
+  let writeStarted = false;
   try {
     const credentials = await store.getAccountCredentials(account.account_id);
     const loginUrl = credentials?.login_url || account.login_url;
@@ -227,42 +273,43 @@ export async function publishOwnedSite(
     const password = credentials?.password;
     if (!loginUrl || !username || !password) return failed(LOGIN_REQUIRED);
     const origin = siteApiOrigin(loginUrl);
-    const token = await login(origin, username, password);
-    const existing = await listExact(origin, token, task.title);
+    const token = await login(deps, origin, username, password);
+    const existing = await listExact(deps, origin, token, task.title);
     if (existing.length) return failed('同标题已存在');
 
     const diseases = await postJson<{ picklist?: { disease?: Disease[] } }>(
+      deps,
       origin,
       '/api/science/disease/options',
       { picklist: ['disease'] },
-      token,
+      token, true,
     );
     const library = diseases.picklist?.disease ?? [];
-    const chosen = await chooseFromManuscript(task, library, endpoint);
-    const content = editorParagraphs(
-      task.content_html.trim() || chosen.content_html || wikiContent(task),
-    );
-    await postJson(origin, '/api/science/wiki/options', {
+    const chosen = await chooseFromManuscript(task, library, deps);
+    const content = task.content_html.trim() || chosen.content_html || wikiContent(task);
+    const diseaseIds = wikiDiseaseIds(chosen.diseases, library);
+    writeStarted = true;
+    await postJson(deps, origin, '/api/science/wiki/options', {
       add: {
         title: task.title,
         notes: '',
         channel: COLUMN,
-        diseases: wikiDiseaseIds(chosen.diseases, library),
+        diseases: diseaseIds,
         author: DEFAULT_AUTHOR,
         abstract: wikiAbstract(content, task.summary),
         content,
       },
     }, token);
 
-    const created = (await listExact(origin, token, task.title))
+    const created = (await listExact(deps, origin, token, task.title))
       .filter((item) => !existing.some((before) => before.id === item.id));
-    if (created.length !== 1) return failed('新增后未能按标题定位文章');
+    if (created.length !== 1 || !created[0].id) throw new Error('新增后未能按标题定位唯一文章 ID');
     const articleId = created[0].id;
     if (!task.submit) {
       return { status: 'success', url: '', error_message: null, remaining_quota: null };
     }
 
-    await postJson(origin, '/api/science/wiki/options', {
+    await postJson(deps, origin, '/api/science/wiki/options', {
       publish: { ids: [articleId] },
     }, token);
     return {
@@ -273,6 +320,8 @@ export async function publishOwnedSite(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : '自有站发布失败';
-    return failed(message);
+    return failed(writeStarted
+      ? `${message}；提交状态不确定，需人工核对；不要重试`
+      : message);
   }
 }

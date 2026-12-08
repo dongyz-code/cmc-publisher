@@ -22,6 +22,7 @@ export type LoginStage =
   | 'preparing'
   | 'requesting_code'
   | 'request_phone'
+  | 'confirm_sms'
   | 'request_password'
   | 'request_code'
   | 'waiting_qr_scan'
@@ -40,6 +41,7 @@ export type LoginRequiredAction =
   | 'none'
   | 'provide_password'
   | 'provide_phone'
+  | 'confirm_sms'
   | 'provide_code'
   | 'scan_qr'
   | 'confirm_on_phone'
@@ -254,7 +256,10 @@ export type PublishAction = {
       session_id: string;
       pending_request_id: string;
       version: number;
-      value: string;
+      /** 密码、手机号、验证码或账号选项；confirm_sms 时无需提供。 */
+      value?: string;
+      /** required_action 为 confirm_sms 时，用户点击确认发送后传 true。 */
+      confirmed?: boolean;
       login_name?: string;
     };
     resp: LoginSessionSnapshot;

@@ -473,11 +473,12 @@ export async function releaseAccountBrowser(store: TaskStore, accountId: string)
   await store.markBrowserClosed(accountId);
 }
 
-/** 服务启动时关掉没有进行中登录会话的账号浏览器。 */
+/** 服务启动时保留发布现场和进行中登录会话，其余空闲浏览器关闭。 */
 export async function closeIdleAccountBrowsers(store: TaskStore) {
   for (const accountId of runningAccountBrowserIds()) {
     try {
       if (await store.hasActiveLoginSession(accountId)) continue;
+      if ((await store.getAccountRuntime(accountId))?.browser_hold) continue;
       await releaseAccountBrowser(store, accountId);
     } catch (error) {
       console.error(

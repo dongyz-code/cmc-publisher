@@ -336,6 +336,9 @@ async function runMigrations(db: PostgreSql) {
   await db.query(
     `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_day TEXT`,
   );
+  await db.query(
+    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS browser_hold BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
 
   await db
     .query(`ALTER TABLE ${TASK} ALTER COLUMN account_id DROP NOT NULL`)
@@ -591,8 +594,9 @@ export class TaskStore {
       endpoint: string | null;
       debug_port: number | null;
       headless: boolean;
+      browser_hold: boolean;
     }>(
-      `SELECT browser_pid, endpoint, debug_port, headless FROM ${ACCOUNT} WHERE account_id = ?`,
+      `SELECT browser_pid, endpoint, debug_port, headless, browser_hold FROM ${ACCOUNT} WHERE account_id = ?`,
       [accountId],
     );
     return rows[0];
@@ -706,7 +710,18 @@ export class TaskStore {
     await this.query(
       `UPDATE ${ACCOUNT}
        SET browser_status = 'closed', endpoint = NULL, browser_pid = NULL,
+           browser_hold = FALSE,
            last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [new Date(), accountId],
+    );
+  }
+
+  /** 保留发布现场，直到人工关闭浏览器前不再给该账号分配新任务。 */
+  async holdAccountBrowser(accountId: string) {
+    await this.query(
+      `UPDATE ${ACCOUNT}
+       SET browser_hold = TRUE, last_update_timestamp = ?
        WHERE account_id = ?`,
       [new Date(), accountId],
     );
@@ -940,12 +955,16 @@ export class TaskStore {
   async claimNext(): Promise<PublishTaskInfo | undefined> {
     return this.db.transactions(async (query: Query) => {
       await query('SELECT pg_advisory_xact_lock(hashtext(?))', [`${TASK}:queue`]);
-      // 取最多 20 条 pending，按入队时间升序
+      // 每个渠道只需检查最靠前的一条：同渠道任务的账号候选条件相同。
+      // 避免队头大量不可执行任务挡住其他渠道，也避免加载整个待发队列正文。
       const tasks = await query<TaskRow>(
         `SELECT * FROM ${TASK}
-         WHERE status = 'pending'
+         WHERE task_id IN (
+           SELECT DISTINCT ON (channel) task_id FROM ${TASK}
+           WHERE status = 'pending'
+           ORDER BY channel, queue_order ASC, queued_at ASC, task_id ASC
+         ) AND status = 'pending'
          ORDER BY queue_order ASC, queued_at ASC, task_id ASC
-         LIMIT 20
          FOR UPDATE SKIP LOCKED`,
       );
       if (!tasks.length) return undefined;
@@ -992,6 +1011,7 @@ export class TaskStore {
            FROM ${ACCOUNT} a
            WHERE a.channel IN (${accountChannels.map(() => '?').join(', ')})
              AND a.login_status = 'ready'
+             AND a.browser_hold = FALSE
              AND (a.quota_blocked_at IS NULL OR a.quota_blocked_at < ?)
              AND NOT EXISTS (
                SELECT 1 FROM ${TASK} r

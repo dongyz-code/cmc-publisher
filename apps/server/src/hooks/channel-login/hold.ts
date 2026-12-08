@@ -35,6 +35,8 @@ export async function holdAfterResult(
   result: TaskResult,
 ) {
   if (!needsLogin(result)) return false;
+  // 写入可能已经完成时，不能因错误详情同时含“需要重新登录”就自动回队再发。
+  if (result.error_message?.includes('提交状态不确定')) return false;
   await store.applyLoginCheck(accountId, {
     login_status: 'login_required',
     login_block: null,

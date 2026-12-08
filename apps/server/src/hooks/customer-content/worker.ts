@@ -19,6 +19,9 @@ export type WorkerDeps = {
     endpoint: string,
   ) => Promise<LoginCheckResult>;
   runTask?: (task: PublishTaskInfo, endpoint: string, expectedIdentity?: string | null) => Promise<TaskResult>;
+  ensureBrowser?: typeof ensureAccountBrowser;
+  releaseBrowser?: typeof releaseAccountBrowser;
+  publishSite?: typeof publishOwnedSite;
 };
 
 export async function runClaimedTask(
@@ -27,6 +30,8 @@ export async function runClaimedTask(
   deps: WorkerDeps = {},
 ) {
   const runTask = deps.runTask ?? runPublishTask;
+  const ensureBrowser = deps.ensureBrowser ?? ensureAccountBrowser;
+  const releaseBrowser = deps.releaseBrowser ?? releaseAccountBrowser;
   const task = await store.get(taskId);
   if (!task) return;
 
@@ -63,25 +68,33 @@ export async function runClaimedTask(
     return;
   }
 
-  let browserOpened = false;
+  const closeAfterSuccess = async () => {
+    try {
+      await releaseBrowser(store, account.account_id);
+    } catch (error) {
+      // 发布结果已经确定，清理失败不能改写成发布失败；保留账号暂停供人工处理。
+      console.error('close account browser failed', account.account_id,
+        error instanceof Error ? error.message : 'unknown error');
+    }
+  };
+  let completedResult: TaskResult | undefined;
   try {
     if (isOwnedSite(task.channel)) {
-      browserOpened = true;
-      const { endpoint } = await ensureAccountBrowser(
-        store, account.account_id, account.login_url || channelRules.loginUrl,
-      );
       const started = Date.now();
       console.log(`[publish] ${task.task_id} start ${task.channel} ${task.title}`);
-      const result = await publishOwnedSite(store, task, account, endpoint);
+      const result = await (deps.publishSite ?? publishOwnedSite)(store, task, account);
+      completedResult = result;
       console.log(
         `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
       );
+      if (await holdAfterResult(store, task, account.account_id, result)) return;
       await store.finish(task.task_id, result);
       return;
     }
 
-    browserOpened = true;
-    const { endpoint } = await ensureAccountBrowser(
+    // 执行期间先保留现场；只有成功关闭浏览器才解除，失败不阻塞其他账号。
+    await store.holdAccountBrowser(account.account_id);
+    const { endpoint } = await ensureBrowser(
       store, account.account_id, account.login_url || channelRules.loginUrl,
     );
     if (
@@ -104,46 +117,44 @@ export async function runClaimedTask(
     const started = Date.now();
     console.log(`[publish] ${task.task_id} start ${task.channel} ${task.title}`);
     const result = await runTask(task, endpoint, account.login_identity);
+    completedResult = result;
     console.log(
       `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
     );
 
     // 用 Harness 观测值矫正预估配额
     if (result.remaining_quota !== null) {
-      await store.syncQuotaRemaining(
-        account.account_id,
-        result.remaining_quota,
-      );
+      try {
+        await store.syncQuotaRemaining(account.account_id, result.remaining_quota);
+      } catch (error) {
+        console.error('sync publish quota failed', account.account_id,
+          error instanceof Error ? error.message : 'unknown error');
+      }
     }
 
     // 编辑器报额度用完时标记当天不再分配该账号
-    if (result.status === 'failed' && result.error_message?.includes('额度')) {
+    if (result.status === 'failed' && result.error_message?.includes('额度')
+      && !result.error_message.includes('提交状态不确定')) {
       await store.markQuotaBlocked(account.account_id);
       await store.requeueTask(task.task_id);
       return;
     }
 
     if (await holdAfterResult(store, task, account.account_id, result)) return;
+    if (result.status === 'success') {
+      // 先释放浏览器再结束任务，避免队列提前选中同账号而关闭下一篇的窗口。
+      await closeAfterSuccess();
+    }
     await store.finish(task.task_id, result);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : '发布执行失败';
     console.error('publish failed', task.task_id, errorMessage);
-    await store.finish(task.task_id, {
+    await store.finish(task.task_id, completedResult ?? {
       status: 'failed',
       url: null,
       error_message: errorMessage,
       remaining_quota: null,
     });
-  } finally {
-    if (!browserOpened) return;
-    try {
-      await releaseAccountBrowser(store, account.account_id);
-    } catch (error) {
-      console.error(
-        'close account browser failed',
-        error instanceof Error ? error.message : 'unknown error',
-      );
-    }
   }
 }
 
@@ -161,7 +172,10 @@ export function startWorker(store: TaskStore, deps: WorkerDeps = {}) {
         const task = await store.claimNext();
         if (!task) break;
         active += 1;
-        void runClaimedTask(store, task.task_id, deps).finally(() => {
+        void runClaimedTask(store, task.task_id, deps).catch((error) => {
+          console.error('publish worker failed', task.task_id,
+            error instanceof Error ? error.message : 'unknown error');
+        }).finally(() => {
           active -= 1;
           void tick();
         });
