@@ -504,28 +504,41 @@ function scheduleAdvance(store: TaskStore, session: LoginSessionRecord) {
   if (recent && Date.now() - recent.at < 5000 && session.stage !== 'preparing')
     return;
   setTimeout(() => {
-    void lockAccount(session.account_id, async () => {
-      const current = await store.getLoginSession(session.account_id);
-      if (
-        current?.session_id === session.session_id &&
-        current.status === 'active' &&
-        shouldObserve(current)
-      ) {
-        await advance(store, current);
-      }
-    }).catch((error) => failSessionSafely(store, session, error));
+    void lockAccount(
+      session.account_id,
+      async () => {
+        const current = await store.getLoginSession(session.account_id);
+        if (
+          current?.session_id === session.session_id &&
+          current.status === 'active' &&
+          shouldObserve(current)
+        ) {
+          await advance(store, current);
+        }
+      },
+      true,
+    ).catch((error) => failSessionSafely(store, session, error));
   }, 0);
 }
 
-async function lockAccount<T>(accountId: string, run: () => Promise<T>) {
-  if (activeActions.has(`lock:${accountId}`))
-    throw new ApiError('该账号的登录操作正在处理中');
+async function lockAccount<T>(
+  accountId: string,
+  run: () => Promise<T>,
+  waitForBusy = false,
+) {
+  const key = `lock:${accountId}`;
+  if (waitForBusy) {
+    while (activeActions.has(key)) {
+      await activeActions.get(key)!.catch(() => undefined);
+    }
+  }
+  if (activeActions.has(key)) throw new ApiError('该账号的登录操作正在处理中');
   const running = run();
-  activeActions.set(`lock:${accountId}`, running);
+  activeActions.set(key, running);
   try {
     return await running;
   } finally {
-    activeActions.delete(`lock:${accountId}`);
+    activeActions.delete(key);
   }
 }
 
@@ -534,51 +547,67 @@ export async function startLoginSession(
   body: { account_id?: unknown },
 ) {
   const accountId = requiredText(body?.account_id);
-  return lockAccount(accountId, async () => {
-    const account = await store.getAccount(accountId);
-    if (!account) throw new ApiError('账号不存在');
-    if (await store.hasRunningTask(accountId))
-      throw new ApiError('账号正在发布，请稍后登录');
-    const rules = getChannelPrompt(account.channel);
-    const loginUrl = account.login_url || rules.loginUrl;
-    if (!loginUrl) throw new ApiError('请先在账号设置中配置登录地址');
-    let url: URL;
-    try {
-      url = new URL(loginUrl);
-    } catch {
-      throw new ApiError('登录地址必须是 HTTP(S) 地址');
-    }
-    if (
-      !['http:', 'https:'].includes(url.protocol) ||
-      url.username ||
-      url.password
-    )
-      throw new ApiError('登录地址必须是 HTTP(S) 地址');
-    await store.markLoginPending(accountId);
-    await ensureAccountBrowser(store, accountId, loginUrl);
-    const existing = await store.getLoginSession(accountId);
-    if (
-      existing?.status === 'active' &&
-      new Date(existing.expires_at).getTime() > Date.now()
-    ) {
-      scheduleAdvance(store, existing);
-      return snapshot(store, existing);
-    }
-    observed.delete(accountId);
-    const session = await createOrUpdate(store, accountId, {
-      session_id: randomUUID(),
-      status: 'active',
-      stage: 'preparing',
-      pending_request_id: null,
-      message: '正在识别平台登录页面',
-      account_identity: null,
-      scan_app: null,
-      qr_version: 0,
-      qr_created_at: null,
+  try {
+    return await lockAccount(accountId, async () => {
+      const account = await store.getAccount(accountId);
+      if (!account) throw new ApiError('账号不存在');
+      if (await store.hasRunningTask(accountId))
+        throw new ApiError('账号正在发布，请稍后登录');
+      const rules = getChannelPrompt(account.channel);
+      const loginUrl = account.login_url || rules.loginUrl;
+      if (!loginUrl) throw new ApiError('请先在账号设置中配置登录地址');
+      let url: URL;
+      try {
+        url = new URL(loginUrl);
+      } catch {
+        throw new ApiError('登录地址必须是 HTTP(S) 地址');
+      }
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password
+      )
+        throw new ApiError('登录地址必须是 HTTP(S) 地址');
+      await store.markLoginPending(accountId);
+      await ensureAccountBrowser(store, accountId, loginUrl);
+      const existing = await store.getLoginSession(accountId);
+      if (
+        existing?.status === 'active' &&
+        new Date(existing.expires_at).getTime() > Date.now()
+      ) {
+        scheduleAdvance(store, existing);
+        return snapshot(store, existing);
+      }
+      observed.delete(accountId);
+      const session = await createOrUpdate(store, accountId, {
+        session_id: randomUUID(),
+        status: 'active',
+        stage: 'preparing',
+        pending_request_id: null,
+        message: '正在识别平台登录页面',
+        account_identity: null,
+        scan_app: null,
+        qr_version: 0,
+        qr_created_at: null,
+      });
+      scheduleAdvance(store, session);
+      return snapshot(store, session);
     });
-    scheduleAdvance(store, session);
-    return snapshot(store, session);
-  });
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.message === '该账号的登录操作正在处理中'
+    ) {
+      const current = await store.getLoginSession(accountId);
+      if (
+        current?.status === 'active' &&
+        new Date(current.expires_at).getTime() > Date.now()
+      ) {
+        return snapshot(store, current);
+      }
+    }
+    throw error;
+  }
 }
 
 export async function getLoginSessionStatus(
@@ -803,24 +832,28 @@ export function startLoginSessionWorker(store: TaskStore) {
     running = true;
     try {
       const sessions = await store.listActiveLoginSessions();
-      for (let session of sessions) {
+      for (const session of sessions) {
         if (stopped) break;
         try {
           let currentSession = session;
-          await lockAccount(session.account_id, async () => {
-            currentSession =
-              (await store.getLoginSession(session.account_id)) ?? session;
-            currentSession = await recover(store, currentSession);
-            const recent = observed.get(session.account_id);
-            if (
-              currentSession.status === 'active' &&
-              shouldObserve(currentSession) &&
-              (!recent ||
-                Date.now() - recent.at >= 5000 ||
-                currentSession.stage === 'preparing')
-            )
-              await advance(store, currentSession);
-          });
+          await lockAccount(
+            session.account_id,
+            async () => {
+              currentSession =
+                (await store.getLoginSession(session.account_id)) ?? session;
+              currentSession = await recover(store, currentSession);
+              const recent = observed.get(session.account_id);
+              if (
+                currentSession.status === 'active' &&
+                shouldObserve(currentSession) &&
+                (!recent ||
+                  Date.now() - recent.at >= 5000 ||
+                  currentSession.stage === 'preparing')
+              )
+                await advance(store, currentSession);
+            },
+            true,
+          );
         } catch (error) {
           await failSessionSafely(store, session, error);
         }
