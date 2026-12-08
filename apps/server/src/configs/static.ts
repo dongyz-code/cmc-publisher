@@ -13,9 +13,9 @@ export const taskTimeoutMs = Number(
 
 /** 同时执行的发布数。同一个账号仍然只会跑一条。 */
 const configuredConcurrency = Number(
-  process.env.PUBLISHER_QUEUE_CONCURRENCY || 5,
+  process.env.PUBLISHER_QUEUE_CONCURRENCY || 3,
 );
 export const queueConcurrency =
   Number.isSafeInteger(configuredConcurrency) && configuredConcurrency > 0
     ? configuredConcurrency
-    : 5;
+    : 3;

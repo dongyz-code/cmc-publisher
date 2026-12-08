@@ -62,7 +62,7 @@ curl -s -c /tmp/publisher.cookie http://127.0.0.1:3090/api/auth/login \
   -d '{"username":"medomino","password":"<authorization.admin.password>"}'
 ```
 
-一个渠道账号对应一份独立的 Chrome 用户目录和调试端口。`account.open` 打开它，发布任务通过 browser-use 的 attach 附着上去，不会和别的账号共用登录态。队列默认最多同时执行 5 个不同账号的任务，可通过 `PUBLISHER_QUEUE_CONCURRENCY` 覆盖；同一个账号仍然串行。
+一个渠道账号对应一份独立的 Chrome 用户目录和调试端口。`account.open` 打开它，发布任务通过 browser-use 的 attach 附着上去，不会和别的账号共用登录态。队列默认最多同时执行 3 个不同账号的任务，可通过 `PUBLISHER_QUEUE_CONCURRENCY` 覆盖；同一个账号仍然串行。
 
 浏览器渠道发布失败或执行异常时，任务按原协议记录错误，浏览器保留现场等待人工处理，该账号暂停接收新任务，其他账号继续执行。服务重启也保留这些窗口。处理后调用 `account.close` 关闭浏览器并解除暂停；如需重新登录，完成登录并核对为 `ready` 后再继续。成功任务会先关闭浏览器，再结束任务并释放账号；清理和发布后配额同步失败不改写已确认的发布结果。登录失效、额度用完仍沿用原有回队逻辑，提交状态不确定时禁止自动回队。
 

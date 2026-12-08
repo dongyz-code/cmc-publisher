@@ -226,17 +226,17 @@ test('result persistence failure retries the same confirmed result without rerun
 });
 
 test(
-  'default worker runs five tasks and a failed task frees a slot for another account',
+  'default worker runs three tasks and a failed task frees a slot for another account',
   { timeout: 5000 },
   async () => {
-    assert.equal(queueConcurrency, 5);
+    assert.equal(queueConcurrency, 3);
     const f = fixture();
     let claimed = 0;
     let running = 0;
     let peak = 0;
     const pending: Array<(result: TaskResult) => void> = [];
     f.store.claimNext = async () =>
-      claimed < 6
+      claimed < 4
         ? {
             ...f.task,
             task_id: `task-${++claimed}`,
@@ -267,13 +267,13 @@ test(
     const stop = startWorker(f.store, f.deps);
     try {
       await setImmediate();
-      assert.equal(claimed, 5);
-      assert.equal(running, 5);
+      assert.equal(claimed, 3);
+      assert.equal(running, 3);
       pending.shift()!(failure);
       await setImmediate();
-      assert.equal(claimed, 6);
-      assert.equal(running, 5);
-      assert.equal(peak, 5);
+      assert.equal(claimed, 4);
+      assert.equal(running, 3);
+      assert.equal(peak, 3);
       assert.equal(f.results[0]?.status, 'failed');
     } finally {
       stop();
