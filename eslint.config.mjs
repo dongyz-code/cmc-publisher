@@ -1,3 +1,3 @@
 import eslintDefault from '@m170/eslint-config';
 
-export default [...eslintDefault];
+export default [{ ignores: ['ecosystem.config.cjs'] }, ...eslintDefault];

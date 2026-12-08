@@ -30,13 +30,6 @@ export type CONF = {
       protocol?: 'openai' | 'anthropic';
     };
   };
-  redis: {
-    host: string;
-    port: number;
-  };
-  es: {
-    node: string;
-  };
   pg: PgConf;
   authorization: {
     jwt_secret: string;

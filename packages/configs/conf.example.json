@@ -1,0 +1,34 @@
+{
+  "pg": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "user": "postgres",
+    "password": "",
+    "database": "cmc_publisher",
+    "path": "public"
+  },
+  "authorization": {
+    "jwt_secret": "change-me",
+    "jwt_exp": 86400,
+    "admin": {
+      "username": "medomino",
+      "password": "change-me",
+      "nickname": "系统管理员",
+      "email": ""
+    },
+    "apps": [
+      {
+        "app-id": "cmc-ai-local",
+        "app-secret": "change-me",
+        "available": true
+      }
+    ]
+  },
+  "AI": {
+    "deepseek": {
+      "apiKey": "",
+      "baseUrl": "https://api.deepseek.com/anthropic",
+      "model": "deepseek-v4.1-flash"
+    }
+  }
+}

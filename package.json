@@ -13,7 +13,16 @@
     "harness:init": "pnpm --filter @repo/server harness:init",
     "config": "pnpm --filter @repo/server config",
     "pkg:sort": "sort-package-json package.json \"apps/*/package.json\" \"packages/*/package.json\"",
+    "pm2:deploy": "pnpm build && pm2 startOrRestart ecosystem.config.cjs --update-env",
+    "pm2:logs": "pm2 logs cmc-publisher",
+    "pm2:restart": "pm2 restart cmc-publisher --update-env",
+    "pm2:start": "pm2 startOrRestart ecosystem.config.cjs --update-env",
+    "pm2:status": "pm2 status",
+    "pm2:stop": "pm2 stop cmc-publisher",
     "wt": "cd packages/scripts && pnpm wt"
+  },
+  "dependencies": {
+    "pm2": "^7.1.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
