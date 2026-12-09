@@ -27,6 +27,7 @@ test('recordTaskAttempt writes an auditable attempt with a sequence number', asy
   assert.match(calls[0]!.sql, /status = 'running' FOR UPDATE/u);
   assert.match(calls[1]!.sql, /MAX\(attempt_number\)/u);
   assert.match(calls[2]!.sql, /INSERT INTO .*publish_task_attempt/u);
+  assert.match(calls[2]!.sql, /VALUES \(\?, \?, \?, \?, \?, 0\)/u);
   assert.match(String(calls[2]!.params[0]), /^[\da-f-]{36}$/iu);
   assert.deepEqual(calls[2]!.params.slice(1), ['task-1', 'account-1', 2, now]);
 });
@@ -103,5 +104,5 @@ test('attempt refund preserves the audit row and marks it non-billable', async (
   };
   const store = new TaskStore(db as never, 'public');
   await store.cancelTaskAttempt('attempt-1');
-  assert.match(statement, /UPDATE .*publish_task_attempt SET refunded = TRUE/u);
+  assert.match(statement, /UPDATE .*publish_task_attempt SET refunded = 1/u);
 });

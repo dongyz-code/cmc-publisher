@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
 import { prefixMap } from '@/configs/utils.js';
+import { migratePublisherSchema } from './migrations/publisher.js';
 
 import type { PoolConfigCustom } from '@m170/sql';
 import type {
@@ -312,128 +313,8 @@ export async function openTaskStore(config: PoolConfigCustom) {
       'publish_login_session',
     ],
   });
-  await runMigrations(db);
+  await migratePublisherSchema(db);
   return new TaskStore(db, schema);
-}
-
-/** 补全旧表里不存在的列。 */
-async function runMigrations(db: PostgreSql) {
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_identity VARCHAR(255)`,
-  );
-  // account_id / account_name 在旧表是 NOT NULL，新流程允许为空
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_name TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS password TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_url TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS login_block VARCHAR(255)`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_blocked_at TIMESTAMPTZ`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS daily_quota INTEGER`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_remaining INTEGER`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS quota_day TEXT`,
-  );
-  await db.query(
-    `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS browser_hold BOOLEAN NOT NULL DEFAULT FALSE`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS review_after TIMESTAMPTZ`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS review_claimed_at TIMESTAMPTZ`,
-  );
-  await db.query(
-    `UPDATE ${TASK} SET review_after = COALESCE(last_update_timestamp, NOW()) + INTERVAL '2 hours'
-     WHERE status = 'reviewing' AND review_after IS NULL`,
-  );
-
-  await db
-    .query(`ALTER TABLE ${TASK} ALTER COLUMN account_id DROP NOT NULL`)
-    .catch(() => {});
-  await db
-    .query(`ALTER TABLE ${TASK} ALTER COLUMN account_name DROP NOT NULL`)
-    .catch(() => {});
-
-  // 旧列保留历史正文，但新入队仅写 content_html，不能再要求旧列非空。
-  await db.query(`DO $$ BEGIN
-    IF EXISTS (
-      SELECT 1 FROM information_schema.columns
-      WHERE table_schema = current_schema()
-        AND table_name = '${prefixMap.db}publish_task'
-        AND column_name = 'original_content'
-    ) THEN
-      ALTER TABLE ${TASK} ALTER COLUMN original_content DROP NOT NULL;
-    END IF;
-  END $$`);
-
-  // 旧列 original_content → content_html
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS content_html TEXT`,
-  );
-  await db
-    .query(
-      `UPDATE ${TASK} SET content_html = original_content WHERE content_html IS NULL AND original_content IS NOT NULL`,
-    )
-    .catch(() => {});
-  // 旧表可能 content_html 是 NOT NULL（刚建的）；对新行不影响
-  await db
-    .query(`ALTER TABLE ${TASK} ALTER COLUMN content_html DROP NOT NULL`)
-    .catch(() => {});
-
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS content_text TEXT`,
-  );
-  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS subtitle TEXT`);
-  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS tags TEXT`);
-  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS summary TEXT`);
-  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS cover TEXT`);
-  await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS file_path TEXT`);
-  await db.query(
-    `CREATE UNIQUE INDEX IF NOT EXISTS ${prefixMap.db}publish_task_attempt_number_idx
-     ON ${TASK_ATTEMPT} (task_id, attempt_number)`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK_ATTEMPT}
-     ADD COLUMN IF NOT EXISTS refunded BOOLEAN NOT NULL DEFAULT FALSE`,
-  );
-  await db.query(
-    `CREATE INDEX IF NOT EXISTS ${prefixMap.db}publish_task_attempt_account_idx
-     ON ${TASK_ATTEMPT} (account_id, attempted_at)`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK_ATTEMPT}
-     ADD COLUMN IF NOT EXISTS refunded BOOLEAN NOT NULL DEFAULT FALSE`,
-  );
-  await db.query(
-    `INSERT INTO ${TASK_ATTEMPT}
-       (attempt_id, task_id, account_id, attempt_number, attempted_at, refunded)
-     SELECT gen_random_uuid(), t.task_id, t.account_id, 1, t.last_update_timestamp, FALSE
-     FROM ${TASK} t
-     WHERE t.account_id IS NOT NULL
-       AND t.status IN ('success', 'reviewing', 'failed')
-       AND NOT EXISTS (
-         SELECT 1 FROM ${TASK_ATTEMPT} a WHERE a.task_id = t.task_id
-       )`,
-  );
-  await db.query(
-    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS queue_order INTEGER`,
-  );
-  await db.query(
-    `UPDATE ${TASK} t SET queue_order = s.position FROM (SELECT task_id, ROW_NUMBER() OVER (ORDER BY queued_at, create_timestamp, task_id) AS position FROM ${TASK}) s WHERE t.task_id = s.task_id AND t.queue_order IS NULL`,
-  );
 }
 
 export class TaskStore {
@@ -869,7 +750,7 @@ export class TaskStore {
       await query(
         `INSERT INTO ${TASK_ATTEMPT}
          (attempt_id, task_id, account_id, attempt_number, attempted_at, refunded)
-         VALUES (?, ?, ?, ?, ?, FALSE)`,
+         VALUES (?, ?, ?, ?, ?, 0)`,
         [attemptId, taskId, task.account_id, next[0]!.attempt_number, now],
       );
       return attemptId;
@@ -879,7 +760,7 @@ export class TaskStore {
   /** Refund a definite pre-submit quota rejection without deleting its audit row. */
   async cancelTaskAttempt(attemptId: string) {
     await this.query(
-      `UPDATE ${TASK_ATTEMPT} SET refunded = TRUE WHERE attempt_id = ?`,
+      `UPDATE ${TASK_ATTEMPT} SET refunded = 1 WHERE attempt_id = ?`,
       [attemptId],
     );
   }
