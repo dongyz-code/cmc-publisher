@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   accessSync,
@@ -33,6 +33,7 @@ import {
   summarizeToolInput,
 } from '@/hooks/customer-content/harness/harness-log.js';
 
+import type { ChildProcess } from 'node:child_process';
 import type { PublishTaskInfo } from '@repo/types';
 import type { TaskResult } from '@/store/tasks.js';
 
@@ -389,6 +390,7 @@ ${actionInstructions[request.action]}
 export async function runLoginHarness(
   endpoint: string,
   request: LoginHarnessRequest,
+  signal?: AbortSignal,
 ) {
   const id = `login-${request.account_id}-${randomUUID()}`;
   let workspace: string | undefined;
@@ -424,6 +426,7 @@ export async function runLoginHarness(
     const result = await spawnHarness(id, endpoint, prompt, {
       timeoutMs: 120_000,
       isolated: true,
+      signal,
       provider: {
         name: '@repo/dsh-playwright-secrets',
         config: {
@@ -497,6 +500,7 @@ export function spawnHarness(
     /** 超时后写给调用方的原因。登录核对沿用默认文案。 */
     timeoutMessage?: string;
     reasoningEffort?: 'off' | 'low';
+    signal?: AbortSignal;
   } = {},
 ) {
   assertHarnessNode();
@@ -557,6 +561,7 @@ export function spawnHarness(
       ],
       {
         cwd: workspace,
+        detached: process.platform !== 'win32',
         env: {
           ...env,
           DSH_HOME: isolatedHome ?? dshHome,
@@ -666,13 +671,24 @@ export function spawnHarness(
     });
 
     let timedOut = false;
+    let aborted = false;
+    const abortHarness = () => {
+      aborted = true;
+      terminateHarnessProcess(child);
+    };
+    const removeAbortListener = () =>
+      options.signal?.removeEventListener('abort', abortHarness);
+    if (options.signal?.aborted) abortHarness();
+    else
+      options.signal?.addEventListener('abort', abortHarness, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
+      terminateHarnessProcess(child);
     }, options.timeoutMs ?? taskTimeoutMs);
 
     child.on('error', (error) => {
       clearTimeout(timer);
+      removeAbortListener();
       harnessLog.write(`spawn-error ${error.message}`);
       cleanup();
       reject(error);
@@ -680,6 +696,7 @@ export function spawnHarness(
 
     child.on('close', (code) => {
       clearTimeout(timer);
+      removeAbortListener();
       if (stdoutLine.trim()) readEvent(stdoutLine);
       let detail = [harnessError, stderr, browserError]
         .filter(Boolean)
@@ -687,6 +704,7 @@ export function spawnHarness(
       if (timedOut)
         detail =
           options.timeoutMessage ?? '登录状态检查超时，请确认页面可访问后重试';
+      else if (aborted) detail = 'Harness 已因登录取消而停止';
       for (const secret of [env.DEEPSEEK_API_KEY, ...(options.secrets ?? [])]) {
         if (secret) {
           detail = detail.replaceAll(secret, '<REDACTED>');
@@ -709,6 +727,55 @@ export function spawnHarness(
       });
     });
   });
+}
+
+const terminatingHarnesses = new WeakSet<ChildProcess>();
+
+function terminateHarnessProcess(child: ChildProcess) {
+  if (terminatingHarnesses.has(child)) return;
+  if (!child.pid) {
+    child.once('spawn', () => terminateHarnessProcess(child));
+    return;
+  }
+  terminatingHarnesses.add(child);
+  if (process.platform === 'win32') {
+    const result = spawnSync(
+      'taskkill.exe',
+      ['/PID', String(child.pid), '/T', '/F'],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true },
+    );
+    if (result.status === 0 || child.exitCode !== null) return;
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // The process may have exited between the check and signal.
+      }
+    }
+    const pid = child.pid;
+    const forceTimer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // The process group may already have exited.
+        }
+      }
+    }, 1000);
+    forceTimer.unref();
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // The process may have exited between the check and signal.
+  }
 }
 
 export function runPublishTask(

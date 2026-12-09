@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@/configs/error.js';
 import { assertLoginIdle } from '@/hooks/channel-login/activity.js';
+import { cancelLoginSession } from '@/hooks/channel-login/session.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
   ensureAccountBrowser,
@@ -175,9 +176,16 @@ export async function closeAccount(
   assertLoginIdle(accountId);
   const account = await store.getAccount(accountId);
   if (!account) throw new ApiError('账号不存在');
-  if (await store.hasActiveLoginSession(accountId))
-    throw new ApiError('账号登录会话进行中，请先取消登录');
   if (await store.hasRunningTask(accountId)) throw new ApiError('任务正在执行');
-  await releaseAccountBrowser(store, accountId);
+  const loginSession = await store.getLoginSession(accountId);
+  if (loginSession?.status === 'active') {
+    await cancelLoginSession(store, {
+      account_id: accountId,
+      session_id: loginSession.session_id,
+      version: loginSession.version,
+    });
+  } else {
+    await releaseAccountBrowser(store, accountId);
+  }
   return 'ok' as const;
 }

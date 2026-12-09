@@ -31,6 +31,7 @@ import type {
 const SESSION_MS = 30 * 60 * 1000;
 const TERMINAL = new Set(['ready', 'failed', 'cancelled', 'expired']);
 const activeActions = new Map<string, Promise<unknown>>();
+const activeLoginHarness = new Map<string, AbortController>();
 const observed = new Map<string, { at: number; facts: LoginFacts }>();
 
 type LoginFacts = LoginCheckResult & {
@@ -109,13 +110,15 @@ async function save(
   patch: Partial<
     Omit<LoginSessionWrite, 'account_id' | 'session_id' | 'version'>
   >,
+  closeBrowser = true,
 ) {
+  if (TERMINAL.has(current.status)) return current;
   const updated = nextSession(current, patch);
   if (!(await store.updateLoginSession(updated, current.version))) {
     throw new ApiError('登录状态已变化，请刷新后继续');
   }
   const stored = (await store.getLoginSession(current.account_id))!;
-  if (TERMINAL.has(stored.status)) {
+  if (closeBrowser && TERMINAL.has(stored.status)) {
     try {
       await releaseAccountBrowser(store, stored.account_id);
     } catch (error) {
@@ -249,26 +252,53 @@ async function transitionFromHarness(
     action === 'start'
       ? await store.getAccountCredentials(account.account_id)
       : null;
-  const result = await runLoginHarness(runtime.endpoint, {
-    action,
-    account_id: account.account_id,
-    account_name: account.name,
-    channel: account.channel,
-    login_url: loginUrl,
-    auth_hosts: rules.authHosts ?? [],
-    expected_identity: account.login_identity,
-    login_preference: rules.loginPreference ?? 'password',
-    login_steps: rules.loginSteps,
-    login_check: rules.loginCheck,
-    input,
-    login_name: loginName,
-    ...(credentials
-      ? {
-          saved_login_name: credentials.login_name,
-          saved_password: credentials.password,
-        }
-      : {}),
-  });
+  const controller = new AbortController();
+  activeLoginHarness.set(account.account_id, controller);
+  let result: LoginHarnessResponse;
+  try {
+    const beforeHarness = await store.getLoginSession(session.account_id);
+    if (
+      controller.signal.aborted ||
+      !beforeHarness ||
+      beforeHarness.session_id !== session.session_id ||
+      beforeHarness.status !== 'active'
+    )
+      throw new ApiError('登录会话已结束，未启动 Harness');
+    result = await runLoginHarness(
+      runtime.endpoint,
+      {
+        action,
+        account_id: account.account_id,
+        account_name: account.name,
+        channel: account.channel,
+        login_url: loginUrl,
+        auth_hosts: rules.authHosts ?? [],
+        expected_identity: account.login_identity,
+        login_preference: rules.loginPreference ?? 'password',
+        login_steps: rules.loginSteps,
+        login_check: rules.loginCheck,
+        input,
+        login_name: loginName,
+        ...(credentials
+          ? {
+              saved_login_name: credentials.login_name,
+              saved_password: credentials.password,
+            }
+          : {}),
+      },
+      controller.signal,
+    );
+  } finally {
+    if (activeLoginHarness.get(account.account_id) === controller)
+      activeLoginHarness.delete(account.account_id);
+  }
+  const current = await store.getLoginSession(session.account_id);
+  if (
+    !current ||
+    current.session_id !== session.session_id ||
+    current.status !== 'active'
+  )
+    throw new ApiError('登录会话已结束，已忽略过期的浏览器结果');
   observed.set(account.account_id, {
     at: Date.now(),
     facts: {
@@ -520,6 +550,13 @@ function scheduleAdvance(store: TaskStore, session: LoginSessionRecord) {
       true,
     ).catch((error) => failSessionSafely(store, session, error));
   }, 0);
+}
+
+async function stopLoginWork(accountId: string) {
+  const controller = activeLoginHarness.get(accountId);
+  controller?.abort();
+  if (!controller) return;
+  await activeActions.get(`lock:${accountId}`)?.catch(() => undefined);
 }
 
 async function lockAccount<T>(
@@ -805,24 +842,43 @@ export async function cancelLoginSession(
   const accountId = requiredText(body?.account_id);
   const sessionId = requiredText(body?.session_id);
   if (!Number.isInteger(body?.version)) throw new ApiError('参数异常');
-  return lockAccount(accountId, async () => {
+  for (let attempt = 0; attempt < 5; attempt++) {
     const session = await store.getLoginSession(accountId);
-    if (
-      !session ||
-      session.session_id !== sessionId ||
-      session.version !== body.version
-    )
+    if (!session || session.session_id !== sessionId)
       throw new ApiError('登录会话已变化，请刷新后重试');
-    if (TERMINAL.has(session.status)) return snapshot(store, session);
-    const cancelled = await save(store, session, {
-      status: 'cancelled',
-      stage: 'cancelled',
-      pending_request_id: null,
-      message: '登录已取消',
-      scan_app: null,
-    });
-    return snapshot(store, cancelled);
-  });
+    if (TERMINAL.has(session.status)) {
+      if (session.status === 'cancelled') {
+        await stopLoginWork(accountId);
+        await releaseAccountBrowser(store, accountId);
+      }
+      return snapshot(store, session);
+    }
+    try {
+      const cancelled = await save(
+        store,
+        session,
+        {
+          status: 'cancelled',
+          stage: 'cancelled',
+          pending_request_id: null,
+          message: '登录已取消',
+          scan_app: null,
+        },
+        false,
+      );
+      observed.delete(accountId);
+      await stopLoginWork(accountId);
+      await releaseAccountBrowser(store, accountId);
+      return snapshot(store, cancelled);
+    } catch (error) {
+      if (
+        !(error instanceof ApiError) ||
+        error.message !== '登录状态已变化，请刷新后继续'
+      )
+        throw error;
+    }
+  }
+  throw new ApiError('登录状态持续变化，请重试取消登录');
 }
 
 export function startLoginSessionWorker(store: TaskStore) {
