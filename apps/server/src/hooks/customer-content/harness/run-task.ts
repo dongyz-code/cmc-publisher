@@ -127,7 +127,11 @@ export function parseResultText(raw: string): TaskResult {
   if (keys.join(',') !== 'error_message,remaining_quota,status,url') {
     throw new Error('结果字段无效');
   }
-  if (data.status !== 'success' && data.status !== 'failed') {
+  if (
+    data.status !== 'success' &&
+    data.status !== 'reviewing' &&
+    data.status !== 'failed'
+  ) {
     throw new Error('结果状态无效');
   }
   if (
@@ -141,10 +145,10 @@ export function parseResultText(raw: string): TaskResult {
     throw new Error('结果字段类型无效');
   }
   if (
-    data.status === 'success' &&
+    ['success', 'reviewing'].includes(String(data.status)) &&
     (data.error_message !== null || data.url === null)
   ) {
-    throw new Error('成功结果必须提供 url 并将 error_message 设为 null');
+    throw new Error('已提交结果必须提供 url 并将 error_message 设为 null');
   }
   if (
     data.status === 'failed' &&
@@ -187,6 +191,7 @@ export type LoginHarnessRequest = {
   login_url: string;
   auth_hosts: string[];
   expected_identity: string | null;
+  login_preference?: 'password' | 'qr';
   login_steps: string;
   login_check: string;
   input?: string;
@@ -309,13 +314,32 @@ export function parseLoginHarnessResult(raw: string): LoginHarnessResult {
 }
 
 export function buildLoginHarnessPrompt(request: LoginHarnessRequest) {
+  if (request.login_preference === 'qr' && request.action === 'start') {
+    return `你是渠道登录流程执行者，当前 Harness 浏览器已附着到指定账号。所有页面观察和交互必须使用 browser-use 工具；禁止 shell、直接浏览器协议、页面脚本、DOM 操作或自行编写浏览器控制脚本。不得读取 Cookie、localStorage、浏览器配置文件或环境变量。
+
+当前渠道登录优先方式为扫码，覆盖通用密码优先规则。已有登录态直接复用。先 browser_tabs 选择当前同一账号标签页，再 browser_snapshot 读取真实页面和地址。当前登录页面若有真实登录二维码，不切换账号密码登录，保存二维码并返回 scan_qr；如果没有可用二维码，才按渠道规则使用页面明确提供的其他方式。
+
+start 时若当前页面已有身份或后台，从真实可见入口核对身份和后台可用性；如为空白页或无关站点才进入 login_url。已扫码待手机确认时返回 confirm_on_phone。不得把下载/打开 App 链接或帮助二维码当成登录二维码，也不唤起外部应用。observe/check 只观察，不点击、填写或发送短信。短信发送须经过用户确认；图片验证码或滑块要保留窗口并返回 solve_captcha。未知页面或无法继续的验证要写明页面上的实际提示。
+
+每次导航、点击、填写或提交后等待页面稳定并重新 snapshot。不得操作其他账号，不得重复提交凭证或短信。登录成功必须同时确认目标管理后台可用、页面实际显示的平台身份且符合 expected_identity；扫码成功、URL 跳转或二维码消失都不代表 ready。身份不明、目标不符、账号选择或管理员绑定步骤未完成时保持 login_required。敏感值 input、login_name、saved_login_name、saved_password 只可作为精确秘密占位符使用，绝不写入命令、日志、结果或解释。二维码必须通过 browser_take_screenshot 保存为 qr.png。
+
+必须调用 report_login_result 工具回传一次，工具成功后结束。action_result 只能为 not_applicable/completed/not_performed；login_status 只能为 ready/login_required；login_block 只能为 password/sms/qr/captcha/null；next_action 只能为 none/provide_password/provide_phone/confirm_sms/provide_code/scan_qr/confirm_on_phone/select_account/solve_captcha/unsupported_challenge。ready 时必须含核验后的真实身份且 next_action=none；login_required 必须给出具体页面和下一步。结果示例：
+{"action_result":"not_applicable","login_status":"login_required","login_block":"qr","error_message":"请使用对应平台 App 扫描登录二维码","account_identity":null,"account_options":[],"qr_image_file":"qr.png","next_action":"scan_qr"}
+
+本平台登录步骤：
+${request.login_steps}
+
+本平台登录状态判断：
+${request.login_check}
+`;
+  }
   const actionInstructions: Record<LoginHarnessRequest['action'], string> = {
     observe:
       '只读取当前标签页 snapshot 和 URL；不要导航、点击、刷新、输入或提交。图片验证码或滑块仍在时返回 solve_captcha，login_block 为 captcha；验证码消失后按真实页面返回 ready 或其他下一步。',
     check:
       '读取当前标签页。如果当前是空白页或无关站点，导航到 login_url 并等待页面稳定；如果已在指定渠道登录页、认证域或管理后台则保留当前页面。管理后台框架里仍能看到当前账号时，即使内容区是 404 或提示无权访问，也保留当前页面，不要改去 login_url。完成后只观察，不点击、不输入、不提交、不发送验证码。',
     start:
-      '先读取当前标签页。若首页已出现账号卡片、创作中心或已登录身份，先从真实可见的管理入口核对后台，不要重新找登录按钮或重复提交凭证。若已在指定渠道后台或认证域就留在当前页；管理后台框架里仍能看到当前账号时，即使内容区是 404 或提示无权访问，也留在当前页，不要改去 login_url。若为空白页或无关站点，导航到 login_url 并等待页面稳定。然后按渠道登录步骤判断当前阶段。只有确认当前可见的账号密码表单且提供了 saved_login_name 和 saved_password 时才自动填写；核对当前选中的登录方式、登录名和密码字段均已填，按页面要求处理明确的登录协议，再定位同一个可见表单内的提交按钮提交一次；否则返回 provide_password。默认显示短信或二维码时，优先从真实可见入口切换到账号密码登录并确认密码输入框；密码入口正常但缺少凭证时返回 provide_password。密码方式不存在、切换恢复后仍不可用、平台明确拒绝本次密码，或密码后强制短信/扫码确认时，由你根据页面选择实际可用的验证码或扫码方式继续，说明密码流程受阻及选择理由，不重复提交相同失败密码。需要短信但尚未发送时先停止：平台已指定当前账号唯一的绑定手机号且无需填写或选择号码时，返回 confirm_sms，让用户确认发送，不索要手机号；需要填写或选择号码时返回 provide_phone。不得在 start 中发送短信。已经明确发送成功才返回 provide_code，不自动重复发送。扫码时保存真实登录二维码并返回 scan_qr，已扫描待手机确认时返回 confirm_on_phone。当前页面出现可见的图片验证码或滑块时，不要点击、刷新或代填，返回 solve_captcha，login_block 为 captcha。未知页面或所有登录方式都不可用时才返回 unsupported_challenge。',
+      '先读取当前标签页。若首页已出现账号卡片、创作中心或已登录身份，先从真实可见的管理入口核对后台，不要重新找登录按钮或重复提交凭证。若已在指定渠道后台或认证域就留在当前页；管理后台框架里仍能看到当前账号时，即使内容区是 404 或提示无权访问，也留在当前页，不要改去 login_url。若为空白页或无关站点，导航到 login_url 并等待页面稳定。然后按渠道登录步骤判断当前阶段。密码优先：仅在确认当前可见的账号密码表单且提供了凭证时自动填写并提交一次；默认短信或扫码页面先寻找真实可用的密码入口。密码被明确拒绝或需要追加验证时，按页面和渠道步骤选择实际可用方式，不重复提交相同失败密码。需要短信但尚未发送时先停止：平台已指定当前账号唯一的绑定手机号且无需填写或选择号码时，返回 confirm_sms，让用户确认发送，不索要手机号；需要填写或选择号码时返回 provide_phone。不得在 start 中发送短信。已经明确发送成功才返回 provide_code，不自动重复发送。扫码时保存真实登录二维码并返回 scan_qr，已扫描待手机确认时返回 confirm_on_phone。当前页面出现可见的图片验证码或滑块时，不要点击、刷新或代填，返回 solve_captcha，login_block 为 captcha。未知页面或所有登录方式都不可用时才返回 unsupported_challenge。',
     respond_password:
       '只在当前页面存在明确的账号密码表单时，使用本次 input 作为密码和 login_name 作为登录名填写并提交一次。随后重新 snapshot 判断结果；相同失败凭证不重试，密码不通或需要额外验证时按密码优先策略选择实际可用的短信或扫码方式。需要短信但尚未发送时，平台已指定当前账号唯一的绑定手机号且无需填写或选择号码则返回 confirm_sms，让用户确认发送，不索要手机号；需要填写或选择号码时返回 provide_phone。不得在 respond_password 中发送短信；平台已自动发送成功时返回 provide_code。出现图片验证码或滑块时不要代操作，返回 solve_captcha。',
     request_sms:

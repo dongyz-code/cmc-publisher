@@ -109,13 +109,13 @@ CMC-AI                              发布机 127.0.0.1:3090
 - 渠道、品牌和这篇稿一致
 - `login_status = ready`
 - 这个号没有另一篇 `running`
-- 这个号的 `quota_remaining` 大于 0（或尚未观测为 null，乐观放行），且今天没有被 `quota_blocked_at` 拦截
+- 这个号今天的不同任务尝试数小于有效每日额度，且今天没有被 `quota_blocked_at` 拦截
 
 选中后写上 `account_id`，状态改为 `running`，按账号那一节找回浏览器，再探一次登录。探完不是 `ready`：清掉这次的 `account_id`，稿回到 `pending`，这个号改为 `login_required`。接着由账号那条路登录，发布不去填密码。
 
-配额通过四个字段管理：`daily_quota`（账号覆盖值，null=用渠道默认，0=暂停账号）、`quota_remaining`（预估剩余配额，从 Harness 观测值矫正）、`quota_day`（配额所属日期，北京时间 YYYY-MM-DD）、`quota_blocked_at`（编辑器报额度用完的时刻，当天不再进入候选）。
+配额通过账号的 `daily_quota`、`quota_remaining`、`quota_day` 和 `quota_blocked_at` 管理；每次真实尝试写入 `publish_task_attempt`，保留任务、尝试账号、序号、时间和退款标记。
 
-发布前乐观扣减：若 `quota_remaining` 不为 null，提前减 1（最低到 0）。发布后以 Harness 观测到的编辑器剩余篇数矫正：若结果带回 `remaining_quota`，直接覆盖 `quota_remaining`。编辑器报额度用完（`error_message` 含「额度」字样）时，记录 `quota_blocked_at` 时刻戳，任务放回 `pending`；该账号当天不再进入候选，第二天北京时间 00:00 后重置。
+账号每日额度按北京时间统计每篇任务最后一次尝试，不按 success 过滤。同一任务当天重试只算一篇，并以最后一次所用账号归属；昨天失败的任务今天重试则计入今天。只有明确因额度不足且平台未提交的尝试退款。`quota_remaining` 仍用于 UI 预估并乐观扣减，Harness 返回明确 `remaining_quota` 后矫正。编辑器明确报额度用完时设置 `quota_blocked_at`，当天不再进入候选。
 
 同一号同时只有一篇 `running`。不同的号可以同时发，并发数是 `PUBLISHER_QUEUE_CONCURRENCY`，默认 3。发布失败或异常时保留浏览器现场，用 `browser_hold` 暂停该账号分配；人工调用 `account.close` 后解除。其他账号继续执行，服务重启也不关闭保留的现场。
 
@@ -125,7 +125,8 @@ CMC-AI                              发布机 127.0.0.1:3090
 | --------- | ------------------------------------------------------------------------- | ---------------------- |
 | `pending` | 还在排队，或被放回。今天没有号，或选中的号临时不能发                      | 不入总表，不必重交     |
 | `running` | 已经选中一个号，浏览器正在做                                              | 不入总表               |
-| `success` | 后台按精确标题核对过，`url` 是这篇文章的地址（微信草稿和民福康 url 为空） | 按 `account_id` 入总表 |
+| `reviewing` | 平台已受理公开发布，publisher 已返回当前可取得的链接 | 更新内容资产，不入总表 |
+| `success` | 草稿已明确保存（微信草稿 url 为空） | 按现有规则处理 |
 | `failed`  | 执行停了，并写了原因                                                      | 先不入总表             |
 
 `failed` 的常见原因写在 `error_message`：没有这个渠道的规则、额度用完、材料不全、百家号暂停、同标题已存在。登录不够不用 `failed` 表达，号上的 `login_status` 已经表达了，稿回到 `pending`。
@@ -136,12 +137,12 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 | 渠道       | 每天每号 | 发布时执行规则                                                                                                                                                                                                                                                                              |
 | ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 自有站     | 不限     | 先按标题查重，同标题已存在就停（`error_message: 同标题已存在`）；关联疾病由 Harness 阅读稿件后从疾病库选择；一篇只提交一次，1 篇 = 1 次浏览器提交，7 个域名由 CMC-AI 展开                                                                                                                   |
+| 自有站     | 不限     | 先按标题查重，同标题已存在就停；已有 HTML/文本稿直接从正文匹配疾病库，上传 Word/PDF 由 Harness 阅读原稿；上架受理后返回 `reviewing` 和 7 个已知域名链接，不访问公开链接                                                                                                                     |
 | 科普站     | 不限     | 规则同自有站；独立账号体系，端口 9301/9302；按标题判重，同标题不同正文也停                                                                                                                                                                                                                  |
-| 搜狐       | 5        | 正文用 `text/html` 写入（不能用 `text/plain`，否则 h2 被洗掉）；编辑器显示剩余 0 篇就停（`error_message: 今日额度已用完`），不点发布；停在 `addarticle?contentStatus=1` 草稿页即为额度用完；用精确标题在后台核对，确认后才写 url；1 篇 = 2 行（www + 手机搜狐）由 CMC-AI 展开，本服务发一次 |
-| 今日头条   | 20       | title ≤30 字直接用；>30 字时用 subtitle 作为线上标题，subtitle 本身不超过 30 字，task 里没有 subtitle 就停（`error_message: 线上标题超过 30 字`）；HTML 正文原样写入，纯文本正文先 html.unescape() 再写入；编辑器显示 0 篇就停                                                              |
-| 抖音       | 10       | 图文 title ≤20 字，超出就停（`error_message: 图文标题超过 20 字`）；话题正好 5 个；发布前校验正文不含竞品药品商品名，含则停（`error_message: 正文含竞品药名`）；url 路径必须是 `/note/<19位数字>`，核对不上就 failed                                                                        |
-| 微信公众号 | 不限     | 只保存草稿，即使 submit=true 也不点发表；封面必须随稿提供，首条尺寸 1000×425，其余 1000×1000，缺封面就停（`error_message: 缺封面图`）；仅法赞 / 雷考 / 达克宁品牌可用该品牌预设封面，其他品牌不套预设；url 留空，`status = success`                                                         |
+| 搜狐       | 5        | 正文用 `text/html` 写入；编辑器显示剩余 0 篇就停；公开发布得到平台受理回执后立即返回 `reviewing` 和回执链接，不访问公开链接；1 篇 = 2 行（www + 手机搜狐）由 CMC-AI 展开，本服务发一次 |
+| 今日头条   | 20       | title ≤30 字直接用；>30 字时使用不超过 30 字的 subtitle；HTML 正文原样写入；公开发布得到平台受理回执后立即返回 `reviewing` 和回执链接，不访问公开链接 |
+| 抖音       | 10       | 图文 title ≤20 字，话题正好 5 个；发布前校验正文；公开发布得到平台受理回执后立即返回 `reviewing` 和回执链接，不访问公开链接 |
+| 微信公众号 | 不限     | 登录优先扫码；只保存草稿，即使 submit=true 也不点发表；草稿保存成功为 `success`，url 留空                                                                 |
 | 百家号     | —        | 暂停。不打开编辑器，直接 `status = failed`，`error_message: 百家号暂停发布`；url 形态备注：`http://baijiahao.baidu.com/s?id=<19位>`，恢复发布时用此格式                                                                                                                                     |
 
 民福康不在本服务的渠道表里。民福康稿的整理、两版 xlsx、人工发布和链接回传全部在 CMC-AI 侧完成，不经过 `task.enqueue`，也不出现在 `export.tasks` 里。
@@ -176,7 +177,7 @@ CMC-AI                              发布机 127.0.0.1:3090
 | `title`         | 稿件标题                                     |
 | `account_id`    | 选号后填入，民福康和未选号时为 null          |
 | `account_name`  | 选号后填入，民福康和未选号时为 null          |
-| `status`        | `pending` / `running` / `success` / `failed` |
+| `status`        | `pending` / `running` / `reviewing` / `success` / `failed` |
 | `url`           | 文章地址，微信草稿和民福康为空字符串         |
 | `error_message` | 失败原因，成功时为 null                      |
 | `queued_at`     | 入队时间 ISO 8601                            |
@@ -193,9 +194,11 @@ PostgreSQL，库 `cmc_publisher`。表名带 `prefixMap.db` 前缀。非生产�
 
 **publish_task**。
 
-列：`task_id`、`account_id`（选号前 null）、`account_name`、`title`、`subtitle`、`channel`、`brand`、`content_html`、`content_text`、`tags`（text[]）、`summary`、`cover`、`submit`、`status`、`url`、`error_message`、`queued_at`、`create_timestamp`、`last_update_timestamp`。
+列：`task_id`、`account_id`（选号前 null）、`account_name`、`title`、`subtitle`、`channel`、`brand`、`content_html`、`content_text`、`tags`（text[]）、`summary`、`cover`、`file_path`、`submit`、`status`、`url`、`error_message`、`queued_at`、`create_timestamp`、`last_update_timestamp`。
 
-`status` 只有 `pending`、`running`、`success`、`failed`。
+`status` 为 `pending`、`running`、`reviewing`、`success` 或 `failed`。公开发布收到平台受理回执后，任务进入 `reviewing` 并携带当时可取得的链接；publisher 不访问公开链接。
+
+**publish_task_attempt**：`attempt_id`、`task_id`、`account_id`、`attempt_number`、`attempted_at`、`refunded`。保存每次真实执行记录，额度选择按每篇任务的最新记录计数。
 
 文件是执行时的交接，入库之后以表为准。
 
@@ -455,7 +458,7 @@ CMC-AI 负责前台交互、稿件池、判重、总表和民福康整理。与�
 
 1. **发布记录列表**
    - 调用 `task.list` 获取全量或按条件过滤的任务
-   - 表格列：task_id（隐藏或简写）、标题、渠道、品牌、状态（pending/running/success/failed）、账号名、URL、入队时间、错误原因
+   - 表格列：task_id（隐藏或简写）、标题、渠道、品牌、状态（pending/running/reviewing/success/failed）、账号名、URL、入队时间、错误原因
    - 支持按渠道、品牌、状态过滤
    - 支持按标题搜索
    - 分页展示
@@ -463,7 +466,8 @@ CMC-AI 负责前台交互、稿件池、判重、总表和民福康整理。与�
 2. **状态标识**
    - `pending`：灰色 / 排队中
    - `running`：蓝色 / 执行中
-   - `success`：绿色 / 已发布（点击 URL 可跳转到文章地址）
+   - `reviewing`：黄色 / 审核中（显示已返回 URL）
+   - `success`：绿色 / 草稿已保存或发布已完成
    - `failed`：红色 / 失败（鼠标悬停显示 error_message）
 
 3. **操作按钮**
@@ -476,7 +480,7 @@ CMC-AI 负责前台交互、稿件池、判重、总表和民福康整理。与�
    - 点击展开实时队列详情
 
 5. **刷新按钮**
-   - 手动刷新列表（running 任务可能随时变 success/failed）
+   - 手动刷新列表（running 任务可能变为 reviewing/success/failed）
    - 可选：10 秒自动轮询
 
 ### 2. 内容管理支持发布到渠道
@@ -592,12 +596,12 @@ ALTER TABLE file_upload_distribute ADD COLUMN task_id uuid;
 
 **位置**：CMC-AI 后端定时任务或前端轮询
 
-**作用**：定期拉取 `export.tasks`，将 `status = success` 的任务按实际使用的 `account_id` 和 `account_name` 写入总表
+**作用**：定期拉取 `export.tasks`，将审核中和已完成任务的状态、URL 同步到内容资产；将 `status = success` 的任务按实际使用的 `account_id` 和 `account_name` 写入总表
 
 **逻辑**：
 
 1. 调用 `export.tasks` 获取全量任务导出
-2. 过滤 `status = 'success'` 且未入账的任务（通过 task_id 去重）
+2. 内容资产按 `task_id` 更新 publisher 返回的状态和 URL，包括 `reviewing`；总表只过滤 `status = 'success'` 且未入账的任务（通过 task_id 去重）
 3. 对于搜狐：一条 task 展开为 2 行（www + 手机搜狐）
 4. 对于自有站：一条 task 展开为 7 个域名
 5. 其他渠道：1 条 task = 1 行
@@ -624,11 +628,11 @@ ALTER TABLE file_upload_distribute ADD COLUMN task_id uuid;
 现在的实现已按上面完成，剩余工作：
 
 - ✅ **入队不绑账号**：已完成。`task.enqueue` 不要求 `account_id`，选号逻辑在 `claimNext`
-- ✅ **任务状态精简**：已完成。只有 `pending`/`running`/`success`/`failed`
+- ✅ **任务状态**：`pending`/`running`/`reviewing`/`success`/`failed`；平台受理公开发布后先同步 URL 和 `reviewing`。当前 publisher 不跟踪受理后的平台审核状态
 - ✅ **出队选号逻辑**：已完成。`claimNext` 原子选号，按渠道/品牌/login_status/quota/running
 - ✅ **publish_task 表新增列**：已完成。`subtitle`、`content_text`、`tags`、`summary`、`cover` 已加
 - ✅ **account.login / account.submit-code**：已完成。`channel-login/login.ts` 实现代填和探活
 - ✅ **login_block 和 qr_image**：已完成。表已加列，`export.accounts` 返回 Base64 PNG
 - ✅ **action 命名统一**：已完成。路由已改为 `task.*` 和 `account.*` 命名
-- ✅ **每日额度计数**：已完成。每个号持有 `quota_remaining`、`quota_day`（YYYY-MM-DD 北京时间）和 `quota_blocked_at`（编辑器报额度用完后当天拦截）。发布前乐观扣减 1，发布后用 Harness 读到的编辑器剩余篇数矫正。渠道每日默认值：搜狐 5、今日头条 20、抖音 10；每个号可通过 `daily_quota` 覆盖（null=用渠道默认，0=暂停账号）
+- ✅ **每日额度计数**：按北京时间当天每篇任务的最后一次尝试计算；同一任务当天重试不重复计篇，以最近尝试账号归属。失败尝试计入，明确未提交的额度不足会退款。
 - ✅ **民福康不入队**：已完成。`validateEnqueue` 白名单校验，民福康不在列表中

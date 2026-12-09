@@ -212,7 +212,10 @@ export const models = {
         noNull: false,
       }),
       submit: BASE.bool({ comment: '是否允许真正发布' }),
-      status: BASE.varchar255({ comment: '任务状态', index: true }),
+      status: BASE.varchar255({
+        comment: '任务状态：pending/running/reviewing/success/failed',
+        index: true,
+      }),
       url: BASE.text({ comment: '发布链接', noNull: false }),
       error_message: BASE.text({ comment: '错误信息', noNull: false }),
       queued_at: BASE.timestamp({
@@ -253,6 +256,21 @@ export const models = {
       expires_at: BASE.timestamp({ comment: '会话过期时间' }),
       create_timestamp: BASE.timestamp({ comment: '创建时间' }),
       last_update_timestamp: BASE.timestamp({ comment: '最后更新时间' }),
+    },
+  }),
+
+  publish_task_attempt: helper({
+    comment: '发布任务实际尝试额度账本',
+    cols: {
+      attempt_id: BASE.uuid({ primary: true, comment: '尝试ID' }),
+      task_id: BASE.uuid({ comment: '发布任务ID', index: true }),
+      account_id: BASE.uuid({ comment: '本次尝试使用的账号', index: true }),
+      attempt_number: BASE.int4({ comment: '该任务的尝试序号' }),
+      attempted_at: BASE.timestamp({ comment: '本次实际尝试时间', index: true }),
+      refunded: BASE['0/1']({
+        comment: '明确未提交的额度失败已退款',
+        noNull: false,
+      }),
     },
   }),
 };

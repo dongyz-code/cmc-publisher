@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
 import { prefixMap } from '@/configs/utils.js';
@@ -18,11 +19,13 @@ import type {
 const publishModels = {
   publish_account: models.publish_account,
   publish_task: models.publish_task,
+  publish_task_attempt: models.publish_task_attempt,
   publish_login_session: models.publish_login_session,
 };
 
 const ACCOUNT = `${prefixMap.db}publish_account`;
 const TASK = `${prefixMap.db}publish_task`;
+const TASK_ATTEMPT = `${prefixMap.db}publish_task_attempt`;
 const LOGIN_SESSION = `${prefixMap.db}publish_login_session`;
 
 /** 各渠道每天每号的发布上限。null 表示不限，0 表示暂停（百家号）。 */
@@ -302,7 +305,12 @@ export async function openTaskStore(config: PoolConfigCustom) {
     slient: true,
   });
   await helper.tableInit({
-    list: ['publish_account', 'publish_task', 'publish_login_session'],
+    list: [
+      'publish_account',
+      'publish_task',
+      'publish_task_attempt',
+      'publish_login_session',
+    ],
   });
   await runMigrations(db);
   return new TaskStore(db, schema);
@@ -383,6 +391,33 @@ async function runMigrations(db: PostgreSql) {
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS summary TEXT`);
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS cover TEXT`);
   await db.query(`ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS file_path TEXT`);
+  await db.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS ${prefixMap.db}publish_task_attempt_number_idx
+     ON ${TASK_ATTEMPT} (task_id, attempt_number)`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK_ATTEMPT}
+     ADD COLUMN IF NOT EXISTS refunded BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
+  await db.query(
+    `CREATE INDEX IF NOT EXISTS ${prefixMap.db}publish_task_attempt_account_idx
+     ON ${TASK_ATTEMPT} (account_id, attempted_at)`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK_ATTEMPT}
+     ADD COLUMN IF NOT EXISTS refunded BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
+  await db.query(
+    `INSERT INTO ${TASK_ATTEMPT}
+       (attempt_id, task_id, account_id, attempt_number, attempted_at, refunded)
+     SELECT gen_random_uuid(), t.task_id, t.account_id, 1, t.last_update_timestamp, FALSE
+     FROM ${TASK} t
+     WHERE t.account_id IS NOT NULL
+       AND t.status IN ('success', 'reviewing', 'failed')
+       AND NOT EXISTS (
+         SELECT 1 FROM ${TASK_ATTEMPT} a WHERE a.task_id = t.task_id
+       )`,
+  );
   await db.query(
     `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS queue_order INTEGER`,
   );
@@ -801,6 +836,40 @@ export class TaskStore {
     );
   }
 
+  /** Record one actual attempt atomically with a per-task sequence number. */
+  async recordTaskAttempt(taskId: string, now = new Date()) {
+    return this.db.transactions(async (query: Query) => {
+      const tasks = await query<{ task_id: string; account_id: string | null }>(
+        `SELECT task_id, account_id FROM ${TASK}
+         WHERE task_id = ? AND status = 'running' FOR UPDATE`,
+        [taskId],
+      );
+      const task = tasks[0];
+      if (!task?.account_id) throw new Error('无法记录发布尝试次数');
+      const next = await query<{ attempt_number: number }>(
+        `SELECT COALESCE(MAX(attempt_number), 0) + 1 AS attempt_number
+         FROM ${TASK_ATTEMPT} WHERE task_id = ?`,
+        [taskId],
+      );
+      const attemptId = randomUUID();
+      await query(
+        `INSERT INTO ${TASK_ATTEMPT}
+         (attempt_id, task_id, account_id, attempt_number, attempted_at, refunded)
+         VALUES (?, ?, ?, ?, ?, FALSE)`,
+        [attemptId, taskId, task.account_id, next[0]!.attempt_number, now],
+      );
+      return attemptId;
+    });
+  }
+
+  /** Refund a definite pre-submit quota rejection without deleting its audit row. */
+  async cancelTaskAttempt(attemptId: string) {
+    await this.query(
+      `UPDATE ${TASK_ATTEMPT} SET refunded = TRUE WHERE attempt_id = ?`,
+      [attemptId],
+    );
+  }
+
   async usedDebugPorts() {
     const rows = await this.query<{ debug_port: number }>(
       `SELECT debug_port FROM ${ACCOUNT} WHERE debug_port IS NOT NULL`,
@@ -1021,7 +1090,7 @@ export class TaskStore {
 
         // effective_quota = COALESCE(a.daily_quota, channelDefault)
         // 账号级 0 表示暂停，渠道级 0 也同样跳过
-        // 额度非空时才做计数检查：count(success today) < effective_quota
+        // Every attempt row charges its own account, including failed retries.
         //
         const acctParams: unknown[] = [
           ...accountChannels,
@@ -1052,10 +1121,15 @@ export class TaskStore {
              AND (
                COALESCE(a.daily_quota, ?) IS NULL
                OR (
-                 SELECT COUNT(*) FROM ${TASK} s
-                 WHERE s.account_id = a.account_id
-                   AND s.status = 'success'
-                   AND s.last_update_timestamp >= ?
+                 SELECT COUNT(*) FROM (
+                   SELECT DISTINCT ON (s.task_id)
+                          s.task_id, s.account_id, s.attempted_at, s.refunded
+                   FROM ${TASK_ATTEMPT} s
+                   ORDER BY s.task_id, s.attempt_number DESC
+                 ) latest_attempt
+                 WHERE latest_attempt.account_id = a.account_id
+                   AND latest_attempt.attempted_at >= ?
+                   AND latest_attempt.refunded = FALSE
                ) < COALESCE(a.daily_quota, ?)
              )
            ORDER BY a.create_timestamp ASC

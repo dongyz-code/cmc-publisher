@@ -117,12 +117,42 @@ function parseWikiChoice(raw: string) {
   };
 }
 
+function manuscriptDiseaseNames(task: PublishTaskInfo, diseases: Disease[]) {
+  const text = `${task.content_html}\n${task.content_text}`
+    .replace(/<[^>]*>/gu, ' ')
+    .replace(/&nbsp;|&#160;/giu, ' ')
+    .replace(/&amp;/giu, '&')
+    .replace(/\s+/gu, ' ');
+  const names = diseases
+    .map((disease) => disease.name)
+    .filter((name) => name && text.includes(name))
+    .sort((left, right) => right.length - left.length);
+  const matched: string[] = [];
+  for (let index = 0; index < text.length; ) {
+    const name = names.find((candidate) => text.startsWith(candidate, index));
+    if (name) {
+      matched.push(name);
+      index += name.length;
+    } else {
+      index += 1;
+    }
+  }
+  return [...new Set(matched)];
+}
+
 /** 上游只给标题、品牌、HTML 或原始稿件。疾病和缺的正文由与其他渠道相同的 Harness 读稿后确定。 */
 async function chooseFromManuscript(
   task: PublishTaskInfo,
   diseases: Disease[],
   deps: SitePublishDeps,
 ) {
+  if (!task.file_path && (task.content_html.trim() || task.content_text.trim())) {
+    return {
+      diseases: manuscriptDiseaseNames(task, diseases),
+      content_html: '',
+    };
+  }
+
   // 缓存只包含稿件整理结果，不包含认证信息；任务、稿件或疾病库变化时失效。
   const cacheDir = join(dataDir, 'prepared');
   const cachePath = join(cacheDir, `wiki-${task.task_id}.json`);
@@ -347,7 +377,7 @@ async function listExact(
   return result.list.filter((item) => item.title === title);
 }
 
-/** 自有站不走浏览器。保存健康百科后直接上架，并用文章 ID 拼出 7 个固定站点链接。 */
+/** 自有站不走浏览器。提交上架后直接返回文章链接和审核中状态。 */
 export async function publishOwnedSite(
   store: TaskStore,
   task: PublishTaskInfo,
@@ -429,7 +459,7 @@ export async function publishOwnedSite(
       token,
     );
     return {
-      status: 'success',
+      status: 'reviewing',
       url: ownedSiteLinks(articleId).join('\n'),
       error_message: null,
       remaining_quota: null,

@@ -28,6 +28,13 @@ export type WorkerDeps = {
   publishSite?: typeof publishOwnedSite;
 };
 
+function isDefiniteQuotaExhaustion(message: string | null) {
+  if (!message) return false;
+  return /(?:今日)?额度已用完|剩余(?:可发布)?篇数?\s*(?:为\s*)?0(?:篇)?|剩余\s*0\s*篇|今日发布次数已达上限/u.test(
+    message,
+  );
+}
+
 export async function runClaimedTask(
   store: TaskStore,
   taskId: string,
@@ -85,6 +92,7 @@ export async function runClaimedTask(
     }
   };
   let completedResult: TaskResult | undefined;
+  let taskAttemptId: string | undefined;
   try {
     if (isOwnedSite(task.channel)) {
       const started = Date.now();
@@ -122,6 +130,8 @@ export async function runClaimedTask(
       await store.syncQuotaRemaining(account.account_id, newRemaining);
     }
 
+    taskAttemptId = await store.recordTaskAttempt(task.task_id);
+
     const started = Date.now();
     console.log(
       `[publish] ${task.task_id} start ${task.channel} ${task.title}`,
@@ -151,16 +161,17 @@ export async function runClaimedTask(
     // 编辑器报额度用完时标记当天不再分配该账号
     if (
       result.status === 'failed' &&
-      result.error_message?.includes('额度') &&
-      !result.error_message.includes('提交状态不确定')
+      isDefiniteQuotaExhaustion(result.error_message) &&
+      !result.error_message?.includes('提交状态不确定')
     ) {
       await store.markQuotaBlocked(account.account_id);
+      if (taskAttemptId) await store.cancelTaskAttempt(taskAttemptId);
       await store.requeueTask(task.task_id);
       return;
     }
 
     if (await holdAfterResult(store, task, account.account_id, result)) return;
-    if (result.status === 'success') {
+    if (result.status === 'success' || result.status === 'reviewing') {
       // 先释放浏览器再结束任务，避免队列提前选中同账号而关闭下一篇的窗口。
       await closeAfterSuccess();
     }

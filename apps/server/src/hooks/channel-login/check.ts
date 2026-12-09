@@ -60,6 +60,7 @@ export function checkLoginRequest(
     login_url: loginUrl,
     auth_hosts: channel.authHosts ?? [],
     expected_identity: account.login_identity,
+    login_preference: channel.loginPreference ?? 'password',
     login_steps: channel.loginSteps,
     login_check: channel.loginCheck,
   };

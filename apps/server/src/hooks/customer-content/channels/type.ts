@@ -7,6 +7,8 @@ export type ChannelPrompt = {
   disabledReason?: string;
   /** 平台登录页默认地址。自有站等由账号的 login_url 字段覆盖。 */
   loginUrl: string;
+  /** 启动登录时优先尝试的页面方式；ready 仍需身份核验。 */
+  loginPreference?: 'password' | 'qr';
   publish: string;
   /** Browser-only read-only rules for deciding ready vs login_required. */
   loginCheck: string;

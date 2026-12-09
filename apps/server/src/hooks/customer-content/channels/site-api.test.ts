@@ -53,7 +53,13 @@ function fixture(t: TestContext) {
       if (path.endsWith('/disease/options'))
         return Response.json({
           data: {
-            picklist: { disease: [{ id: 'disease-1', name: '失眠' }] },
+            picklist: {
+              disease: [
+                { id: 'disease-1', name: '失眠' },
+                { id: 'disease-2', name: '糖尿病' },
+                { id: 'disease-3', name: '2型糖尿病' },
+              ],
+            },
           },
         });
       if (body.add) created = true;
@@ -107,10 +113,10 @@ function fixture(t: TestContext) {
   };
 }
 
-test('owned-site API preserves headings and formatting and returns seven links', async (t) => {
+test('owned-site API preserves headings and formatting and returns seven links for review', async (t) => {
   const f = fixture(t);
   const result = await f.run();
-  assert.equal(result.status, 'success');
+  assert.equal(result.status, 'reviewing');
   assert.equal(result.url?.split('\n').length, 7);
   assert.equal(
     f.calls.find((call) => call.body.add)?.body.add.content,
@@ -118,6 +124,23 @@ test('owned-site API preserves headings and formatting and returns seven links',
   );
   assert.equal(f.calls.filter((call) => call.body.add).length, 1);
   assert.equal(f.calls.filter((call) => call.body.publish).length, 1);
+  assert.equal(f.harnessCalls(), 0);
+  assert.deepEqual(
+    f.calls.find((call) => call.body.add)?.body.add.diseases,
+    ['disease-1'],
+  );
+});
+
+test('HTML manuscript matches the longest disease name and skips the read Harness', async (t) => {
+  const f = fixture(t);
+  f.task.content_html = '<h2>2型糖尿病</h2><p>规范治疗方式</p>';
+  f.task.title = '疾病治疗';
+  assert.equal((await f.run()).status, 'reviewing');
+  assert.deepEqual(
+    f.calls.find((call) => call.body.add)?.body.add.diseases,
+    ['disease-3'],
+  );
+  assert.equal(f.harnessCalls(), 0);
 });
 
 test('draft-only task saves through API without publishing', async (t) => {
@@ -147,7 +170,7 @@ test('transient read failure retries once and then proceeds', async (t) => {
       return new Response('', { status: 503 });
     return fetch(url, init);
   };
-  assert.equal((await f.run()).status, 'success');
+  assert.equal((await f.run()).status, 'reviewing');
   assert.equal(reads, 3);
 });
 
@@ -207,16 +230,22 @@ test('uncertain publish request is sent only once', async (t) => {
   assert.equal(writes, 1);
 });
 
-test('same-task retry reuses prepared manuscript and a changed manuscript invalidates it', async (t) => {
+test('same-task retry reuses prepared upload and a changed upload invalidates it', async (t) => {
   const f = fixture(t);
-  assert.equal((await f.run()).status, 'success');
+  const manuscript = join(dataDir, `test-manuscript-${f.task.task_id}.docx`);
+  writeFileSync(manuscript, 'source bytes');
+  t.after(() => rmSync(manuscript, { force: true }));
+  f.task.file_path = manuscript;
+  f.task.content_html = '';
+  f.setHtml('<h2>失眠的应对方法</h2><p>正文</p>');
+  assert.equal((await f.run()).status, 'reviewing');
   f.setCreated(false);
-  assert.equal((await f.run()).status, 'success');
+  assert.equal((await f.run()).status, 'reviewing');
   assert.equal(f.harnessCalls(), 1);
-  f.task.content_html += '<h3>新增小标题</h3>';
-  f.setHtml(f.task.content_html);
+  writeFileSync(manuscript, 'changed source bytes');
+  f.setHtml('<h2>失眠的应对方法</h2><h3>新增小标题</h3><p>正文</p>');
   f.setCreated(false);
-  assert.equal((await f.run()).status, 'success');
+  assert.equal((await f.run()).status, 'reviewing');
   assert.equal(f.harnessCalls(), 2);
 });
 
@@ -230,6 +259,6 @@ test('uploaded manuscript uses rendered heading structure without a browser', as
   const html =
     '<h2>失眠的表现</h2><p>正文</p><h3>应对方法</h3><ul><li>重点</li></ul>';
   f.setHtml(html);
-  assert.equal((await f.run()).status, 'success');
+  assert.equal((await f.run()).status, 'reviewing');
   assert.equal(f.calls.find((call) => call.body.add)?.body.add.content, html);
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@/configs/error.js';
+import { prepareDocx } from '@/hooks/customer-content/docx.js';
 import {
   optionalText,
   optionalTextOrNull,
@@ -45,16 +46,21 @@ export async function enqueueTask(
       throw new ApiError('入队请求标识已用于其他任务');
     return { task_id: taskId, status: existing.status };
   }
+  const preparedDocx =
+    filePath && filePath.toLowerCase().endsWith('.docx')
+      ? await prepareDocx(filePath)
+      : null;
   await store.enqueue({
     task_id: taskId,
     title: (body.title as string).trim(),
     subtitle: optionalTextOrNull(body.subtitle),
     channel,
     brand: optionalText(body.brand) ?? '',
-    content_html: filePath ? '' : ((body.content_html as string) ?? '').trim(),
-    content_text: filePath
-      ? filePath
-      : (optionalTextOrNull(body.content_text) ?? ''),
+    content_html:
+      preparedDocx?.content_html ??
+      (filePath ? '' : ((body.content_html as string) ?? '').trim()),
+    content_text: preparedDocx?.content_text ??
+      (filePath ? filePath : (optionalTextOrNull(body.content_text) ?? '')),
     tags: Array.isArray(body.tags) ? (body.tags as string[]) : null,
     summary: optionalTextOrNull(body.summary),
     cover: optionalTextOrNull(body.cover),
@@ -121,12 +127,14 @@ export async function retryTask(
   const info = await store.get(taskId);
   if (!info) throw new ApiError('任务不存在');
   if (info.status === 'running') throw new ApiError('任务正在执行');
+  if (info.status === 'reviewing') throw new ApiError('任务审核中，不能重试');
   if (info.status === 'success') throw new ApiError('任务已完成');
   if (info.status === 'pending')
     return { task_id: taskId, status: info.status };
   const status = await store.retryTask(taskId, now);
   if (!status) throw new ApiError('任务不存在');
   if (status === 'running') throw new ApiError('任务正在执行');
+  if (status === 'reviewing') throw new ApiError('任务审核中，不能重试');
   if (status === 'success') throw new ApiError('任务已完成');
   return { task_id: taskId, status };
 }
@@ -137,6 +145,7 @@ export async function removeTask(store: TaskStore, body: TaskId | undefined) {
   const info = await store.get(taskId);
   if (!info) throw new ApiError('任务不存在');
   if (info.status === 'running') throw new ApiError('任务正在执行');
+  if (info.status === 'reviewing') throw new ApiError('任务审核中，不能删除');
   if (!(await store.remove(taskId)))
     throw new ApiError('任务已开始或已完成，不能取消，请刷新');
   return 'ok' as const;

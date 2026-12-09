@@ -21,7 +21,8 @@
     "@repo/fastify": "workspace:^",
     "@repo/tables": "workspace:^",
     "@repo/types": "workspace:^",
-    "fastify": "^5.12.5"
+    "fastify": "^5.12.5",
+    "mammoth": "^1.13.1"
   },
   "devDependencies": {
     "@deepseek-ai/dsh": "0.2.2-rc.5",

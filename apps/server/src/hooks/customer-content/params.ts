@@ -12,6 +12,7 @@ const LOGIN_STATUSES = new Set<LoginStatus>([
 const STATUSES = new Set<PublishTaskStatus>([
   'pending',
   'running',
+  'reviewing',
   'success',
   'failed',
 ]);

@@ -40,6 +40,13 @@ function fixture() {
     get: async () => task,
     getAccount: async () => account,
     getAccountCredentials: async () => null,
+    recordTaskAttempt: async () => {
+      events.push('attempt');
+      return 'attempt-1';
+    },
+    cancelTaskAttempt: async () => {
+      events.push('refund-attempt');
+    },
     holdAccountBrowser: async () => {
       held = true;
       events.push('hold');
@@ -75,22 +82,37 @@ function fixture() {
     },
     runTask: async () => success,
   };
-  return { store, task, events, results, deps, isHeld: () => held };
+  return { store, task, account, events, results, deps, isHeld: () => held };
 }
 
 test('successful publication closes the browser before releasing the task', async () => {
   const f = fixture();
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'close', 'finish']);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'close', 'finish']);
   assert.equal(f.isHeld(), false);
   assert.equal(f.results[0]?.status, 'success');
+});
+
+test('reviewing publication closes the browser and stores the returned URL', async () => {
+  const f = fixture();
+  const reviewing: TaskResult = {
+    status: 'reviewing',
+    url: 'https://example.com/pending-review',
+    error_message: null,
+    remaining_quota: null,
+  };
+  f.deps.runTask = async () => reviewing;
+  await runClaimedTask(f.store, f.task.task_id, f.deps);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'close', 'finish']);
+  assert.equal(f.results[0]?.status, 'reviewing');
+  assert.equal(f.results[0]?.url, reviewing.url);
 });
 
 test('failed publication preserves the browser and records the original error', async () => {
   const f = fixture();
   f.deps.runTask = async () => failure;
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'finish']);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'finish']);
   assert.equal(f.isHeld(), true);
   assert.deepEqual(f.results, [failure]);
 });
@@ -101,7 +123,7 @@ test('execution exceptions preserve the browser and finish the task as failed', 
     throw new Error('Harness 超时');
   };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'finish']);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'finish']);
   assert.equal(f.isHeld(), true);
   assert.equal(f.results[0]?.status, 'failed');
   assert.equal(f.results[0]?.error_message, 'Harness 超时');
@@ -125,8 +147,26 @@ test('quota exhaustion keeps the browser while preserving quota and requeue hand
     error_message: '今日额度已用完',
   });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'quota', 'requeue']);
+  assert.deepEqual(f.events, [
+    'hold',
+    'open',
+    'attempt',
+    'quota',
+    'refund-attempt',
+    'requeue',
+  ]);
   assert.equal(f.isHeld(), true);
+});
+
+test('uncertain quota failure remains charged', async () => {
+  const f = fixture();
+  f.deps.runTask = async () => ({
+    ...failure,
+    error_message: '额度检查异常；提交状态不确定，需人工核对；不要重试',
+  });
+  await runClaimedTask(f.store, f.task.task_id, f.deps);
+  assert.ok(f.events.includes('attempt'));
+  assert.ok(!f.events.includes('refund-attempt'));
 });
 
 test('login expiry keeps the browser and stops the account through existing login handling', async () => {
@@ -136,11 +176,48 @@ test('login expiry keeps the browser and stops the account through existing logi
   assert.deepEqual(f.events, [
     'hold',
     'open',
+    'attempt',
     'login-required',
     'requeue',
     'login-hold',
   ]);
   assert.equal(f.isHeld(), true);
+});
+
+test('login check before publication does not consume a publishing attempt', async () => {
+  const f = fixture();
+  f.store.getAccount = async () =>
+    ({ ...f.account, login_status: 'unknown' }) as PublishAccount;
+  f.deps.checkLogin = async () => ({
+    login_status: 'login_required',
+    login_block: 'qr',
+    error_message: '需要扫码登录',
+  });
+  await runClaimedTask(f.store, f.task.task_id, f.deps);
+  assert.deepEqual(f.events, ['hold', 'open', 'login-required', 'requeue', 'login-hold']);
+});
+
+test('successful-looking quota error mentioning uncertain submission is charged', async () => {
+  const f = fixture();
+  f.deps.runTask = async () => ({
+    ...failure,
+    error_message: '额度状态异常；提交状态不确定，需人工核对；不要重试',
+  });
+  await runClaimedTask(f.store, f.task.task_id, f.deps);
+  assert.ok(f.events.includes('attempt'));
+  assert.ok(!f.events.includes('refund-attempt'));
+});
+
+test('generic quota diagnostic is not refunded as definite exhaustion', async () => {
+  const f = fixture();
+  f.deps.runTask = async () => ({
+    ...failure,
+    error_message: '额度检查失败，请人工核对',
+  });
+  await runClaimedTask(f.store, f.task.task_id, f.deps);
+  assert.ok(f.events.includes('attempt'));
+  assert.ok(!f.events.includes('refund-attempt'));
+  assert.ok(!f.events.includes('requeue'));
 });
 
 test('owned-site failures record an error without opening or closing a browser', async () => {
@@ -183,7 +260,7 @@ test('uncertain submission mentioning quota must not requeue automatically', asy
     error_message: '额度检查失败；提交状态不确定，需人工核对；不要重试',
   });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'finish']);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'finish']);
   assert.equal(f.isHeld(), true);
 });
 

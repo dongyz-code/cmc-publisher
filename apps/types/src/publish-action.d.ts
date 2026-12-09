@@ -2,12 +2,17 @@
  * 与 CMC-AI 的 ApiMultAction 相同：一次请求只带一个 action 键。
  * HTTP 成功体是 { data: { [action]: resp } }，失败体是 { error: { code, msg } }。
  */
-export type PublishTaskStatus = 'pending' | 'running' | 'success' | 'failed';
+export type PublishTaskStatus =
+  | 'pending'
+  | 'running'
+  | 'reviewing'
+  | 'success'
+  | 'failed';
 
-/** Harness result state; stored task lifecycle uses the same success/failed values. */
+/** Result after execution; reviewing means public submission was accepted. */
 export type PublishResultStatus = Extract<
   PublishTaskStatus,
-  'success' | 'failed'
+  'reviewing' | 'success' | 'failed'
 >;
 
 export type BrowserStatus = 'closed' | 'open';
@@ -136,7 +141,7 @@ export type ExportAccount = {
   qr_image: string | null;
 };
 
-/** export.tasks 的一行。 */
+/** export.tasks 的一行，CMC-AI polls this to sync status and returned URLs. */
 export type ExportTask = {
   task_id: string;
   channel: string;

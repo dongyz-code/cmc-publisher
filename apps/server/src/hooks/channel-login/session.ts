@@ -257,6 +257,7 @@ async function transitionFromHarness(
     login_url: loginUrl,
     auth_hosts: rules.authHosts ?? [],
     expected_identity: account.login_identity,
+    login_preference: rules.loginPreference ?? 'password',
     login_steps: rules.loginSteps,
     login_check: rules.loginCheck,
     input,
