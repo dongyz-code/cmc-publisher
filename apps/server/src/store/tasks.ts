@@ -28,7 +28,7 @@ const TASK = `${prefixMap.db}publish_task`;
 const TASK_ATTEMPT = `${prefixMap.db}publish_task_attempt`;
 const LOGIN_SESSION = `${prefixMap.db}publish_login_session`;
 
-/** 各渠道每天每号的发布上限。null 表示不限，0 表示暂停（百家号）。 */
+/** 各渠道配置参考上限；不用于推算实际剩余量。 */
 export const CHANNEL_DAILY_LIMIT: Record<string, number | null> = {
   搜狐: 5,
   今日头条: 20,
@@ -348,6 +348,16 @@ async function runMigrations(db: PostgreSql) {
   );
   await db.query(
     `ALTER TABLE ${ACCOUNT} ADD COLUMN IF NOT EXISTS browser_hold BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS review_after TIMESTAMPTZ`,
+  );
+  await db.query(
+    `ALTER TABLE ${TASK} ADD COLUMN IF NOT EXISTS review_claimed_at TIMESTAMPTZ`,
+  );
+  await db.query(
+    `UPDATE ${TASK} SET review_after = COALESCE(last_update_timestamp, NOW()) + INTERVAL '2 hours'
+     WHERE status = 'reviewing' AND review_after IS NULL`,
   );
 
   await db
@@ -769,6 +779,14 @@ export class TaskStore {
     );
   }
 
+  async unholdAccountBrowser(accountId: string) {
+    await this.query(
+      `UPDATE ${ACCOUNT} SET browser_hold = FALSE, last_update_timestamp = ?
+       WHERE account_id = ?`,
+      [new Date(), accountId],
+    );
+  }
+
   async applyLoginCheck(
     accountId: string,
     check: LoginCheckResult,
@@ -814,11 +832,7 @@ export class TaskStore {
     );
   }
 
-  /**
-   * 用 Harness 观测到的 remaining_quota 矫正预估值。
-   * - 如果 quota_day 不是今天（北京时间），先把 quota_remaining 重置为渠道默认再矫正。
-   * - 如果 remaining_quota === 0，同时写入 quota_blocked_at。
-   */
+  /** 保存平台页面实际显示的剩余量；队列不按尝试次数估算额度。 */
   async syncQuotaRemaining(
     accountId: string,
     remaining: number,
@@ -1083,24 +1097,12 @@ export class TaskStore {
           });
         }
 
-        // 渠道默认额度（null=无限制，0=跳过渠道，正数=上限）
+        // 平台剩余量以执行前页面观测为准；本地只跳过被明确暂停的账号/渠道。
         const channelName = canonicalChannel(task.channel);
         const channelDefault = CHANNEL_DAILY_LIMIT[channelName] ?? null;
         const accountChannels = channelGroup(task.channel);
 
-        // effective_quota = COALESCE(a.daily_quota, channelDefault)
-        // 账号级 0 表示暂停，渠道级 0 也同样跳过
-        // Every attempt row charges its own account, including failed retries.
-        //
-        const acctParams: unknown[] = [
-          ...accountChannels,
-          todayStart,
-          channelDefault,
-          channelDefault,
-          todayStart,
-          channelDefault,
-        ];
-
+        // 账号级 0 或渠道暂停表示不分配。
         const accts = await query<{ account_id: string; name: string }>(
           `SELECT a.account_id, a.name
            FROM ${ACCOUNT} a
@@ -1118,24 +1120,10 @@ export class TaskStore {
                  AND l.status = 'active' AND l.expires_at > NOW()
              )
              AND COALESCE(a.daily_quota, ?) IS DISTINCT FROM 0
-             AND (
-               COALESCE(a.daily_quota, ?) IS NULL
-               OR (
-                 SELECT COUNT(*) FROM (
-                   SELECT DISTINCT ON (s.task_id)
-                          s.task_id, s.account_id, s.attempted_at, s.refunded
-                   FROM ${TASK_ATTEMPT} s
-                   ORDER BY s.task_id, s.attempt_number DESC
-                 ) latest_attempt
-                 WHERE latest_attempt.account_id = a.account_id
-                   AND latest_attempt.attempted_at >= ?
-                   AND latest_attempt.refunded = FALSE
-               ) < COALESCE(a.daily_quota, ?)
-             )
            ORDER BY a.create_timestamp ASC
            LIMIT 1
            FOR UPDATE OF a SKIP LOCKED`,
-          acctParams,
+          [...accountChannels, todayStart, channelDefault],
         );
 
         const acct = accts[0];
@@ -1165,9 +1153,88 @@ export class TaskStore {
   async finish(taskId: string, result: TaskResult) {
     await this.query(
       `UPDATE ${TASK}
-       SET status = ?, url = ?, error_message = ?, last_update_timestamp = ?
+       SET status = ?, url = ?, error_message = ?,
+           review_after = CASE WHEN ? = 'reviewing' THEN ? + INTERVAL '2 hours' ELSE NULL END,
+           review_claimed_at = NULL, last_update_timestamp = ?
        WHERE task_id = ? AND status = 'running'`,
-      [result.status, result.url, result.error_message, new Date(), taskId],
+      [
+        result.status,
+        result.url,
+        result.error_message,
+        result.status,
+        new Date(),
+        new Date(),
+        taskId,
+      ],
+    );
+  }
+
+  /** Claim one due review without making it eligible for the publish queue. */
+  async claimReviewingTask(
+    now = new Date(),
+  ): Promise<PublishTaskInfo | undefined> {
+    return this.db.transactions(async (query: Query) => {
+      const rows = await query<TaskRow>(
+        `SELECT * FROM ${TASK}
+         WHERE status = 'reviewing' AND review_after <= ?
+           AND (review_claimed_at IS NULL OR review_claimed_at < ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM ${TASK} running
+             WHERE running.account_id = ${TASK}.account_id AND running.status = 'running'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM ${LOGIN_SESSION} active_login
+             WHERE active_login.account_id = ${TASK}.account_id
+               AND active_login.status = 'active' AND active_login.expires_at > NOW()
+           )
+         ORDER BY review_after ASC, task_id ASC
+         LIMIT 1 FOR UPDATE SKIP LOCKED`,
+        [now, new Date(now.getTime() - 30 * 60_000)],
+      );
+      const task = rows[0];
+      if (!task) return undefined;
+      await query(
+        `UPDATE ${TASK} SET review_claimed_at = ?, last_update_timestamp = ?
+         WHERE task_id = ? AND status = 'reviewing'`,
+        [now, now, task.task_id],
+      );
+      if (task.account_id) {
+        await query(
+          `UPDATE ${ACCOUNT} SET browser_hold = TRUE, last_update_timestamp = ?
+           WHERE account_id = ?`,
+          [now, task.account_id],
+        );
+      }
+      return toInfo(task);
+    });
+  }
+
+  async finishReview(taskId: string, result: TaskResult, now = new Date()) {
+    const stillReviewing = result.status === 'reviewing';
+    await this.query(
+      `UPDATE ${TASK}
+       SET status = ?, url = COALESCE(NULLIF(?, ''), url), error_message = ?,
+           review_after = CASE WHEN ? THEN ? + INTERVAL '4 hours' ELSE NULL END,
+           review_claimed_at = NULL, last_update_timestamp = ?
+       WHERE task_id = ? AND status = 'reviewing'`,
+      [
+        result.status,
+        result.url,
+        result.error_message,
+        stillReviewing,
+        now,
+        now,
+        taskId,
+      ],
+    );
+  }
+
+  async releaseReviewClaim(taskId: string, now = new Date()) {
+    await this.query(
+      `UPDATE ${TASK} SET review_claimed_at = NULL,
+         review_after = ? + INTERVAL '30 minutes', last_update_timestamp = ?
+       WHERE task_id = ? AND status = 'reviewing'`,
+      [now, now, taskId],
     );
   }
 

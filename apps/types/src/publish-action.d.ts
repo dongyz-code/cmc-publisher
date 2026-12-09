@@ -3,11 +3,7 @@
  * HTTP 成功体是 { data: { [action]: resp } }，失败体是 { error: { code, msg } }。
  */
 export type PublishTaskStatus =
-  | 'pending'
-  | 'running'
-  | 'reviewing'
-  | 'success'
-  | 'failed';
+  'pending' | 'running' | 'reviewing' | 'success' | 'failed';
 
 /** Result after execution; reviewing means public submission was accepted. */
 export type PublishResultStatus = Extract<
@@ -85,7 +81,7 @@ export type PublishAccount = {
   login_checked_at: string | null;
   /** 每日发布上限（账号覆盖值）。null=用渠道默认，0=暂停该账号。 */
   daily_quota: number | null;
-  /** 预估剩余配额（从 Harness 观测值矫正）。null=尚未观测。 */
+  /** 最近一次从平台页面实际读到的剩余配额；null=尚未观测。 */
   quota_remaining: number | null;
   /** 配额观测日期 YYYY-MM-DD（北京时间）。null=尚未观测。 */
   quota_day: string | null;
@@ -120,6 +116,8 @@ export type PublishTaskInfo = {
   queued_at: string | null;
   create_timestamp: string;
   last_update_timestamp: string;
+  /** Internal worker marker: inspect an accepted publication without submitting again. */
+  review_only?: boolean;
 };
 
 export type PublishTaskListItem = Omit<

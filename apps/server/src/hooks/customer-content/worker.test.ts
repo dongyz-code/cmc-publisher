@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { queueConcurrency } from '@/configs/static.js';
-import { runClaimedTask, startWorker } from './worker.js';
+import { runClaimedTask, runDueReview, startWorker } from './worker.js';
 
 import type { PublishAccount, PublishTaskInfo } from '@repo/types';
 import type { TaskResult, TaskStore } from '@/store/tasks.js';
@@ -108,6 +108,36 @@ test('reviewing publication closes the browser and stores the returned URL', asy
   assert.equal(f.results[0]?.url, reviewing.url);
 });
 
+test('reviewing follow-up is read-only and never republishes', async () => {
+  const f = fixture();
+  let published = 0;
+  f.store.claimReviewingTask = async () => ({
+    ...f.task,
+    status: 'reviewing',
+  });
+  f.store.finishReview = async (_id, result) => {
+    f.results.push(result);
+  };
+  f.store.releaseReviewClaim = async () => {};
+  f.store.unholdAccountBrowser = async () => {};
+  f.deps.reviewTask = async (task) => {
+    assert.equal(task.review_only, true);
+    return {
+      status: 'success',
+      url: 'https://example.com/article/1',
+      error_message: null,
+      remaining_quota: null,
+    };
+  };
+  f.deps.runTask = async () => {
+    published += 1;
+    return success;
+  };
+  await runDueReview(f.store, f.deps);
+  assert.equal(published, 0);
+  assert.equal(f.results[0]?.status, 'success');
+});
+
 test('failed publication preserves the browser and records the original error', async () => {
   const f = fixture();
   f.deps.runTask = async () => failure;
@@ -194,7 +224,13 @@ test('login check before publication does not consume a publishing attempt', asy
     error_message: '需要扫码登录',
   });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'login-required', 'requeue', 'login-hold']);
+  assert.deepEqual(f.events, [
+    'hold',
+    'open',
+    'login-required',
+    'requeue',
+    'login-hold',
+  ]);
 });
 
 test('successful-looking quota error mentioning uncertain submission is charged', async () => {

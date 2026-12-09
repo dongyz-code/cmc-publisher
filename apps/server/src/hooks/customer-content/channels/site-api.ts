@@ -128,7 +128,7 @@ function manuscriptDiseaseNames(task: PublishTaskInfo, diseases: Disease[]) {
     .filter((name) => name && text.includes(name))
     .sort((left, right) => right.length - left.length);
   const matched: string[] = [];
-  for (let index = 0; index < text.length; ) {
+  for (let index = 0; index < text.length;) {
     const name = names.find((candidate) => text.startsWith(candidate, index));
     if (name) {
       matched.push(name);
@@ -146,7 +146,10 @@ async function chooseFromManuscript(
   diseases: Disease[],
   deps: SitePublishDeps,
 ) {
-  if (!task.file_path && (task.content_html.trim() || task.content_text.trim())) {
+  if (
+    !task.file_path &&
+    (task.content_html.trim() || task.content_text.trim())
+  ) {
     return {
       diseases: manuscriptDiseaseNames(task, diseases),
       content_html: '',
@@ -471,5 +474,49 @@ export async function publishOwnedSite(
         ? `${message}；提交状态不确定，需人工核对；不要重试`
         : message,
     );
+  }
+}
+
+/** Read-only owned-site follow-up: resolve the exact title and real backend status. */
+export async function reviewOwnedSite(
+  store: TaskStore,
+  task: PublishTaskInfo,
+  account: PublishAccount,
+  deps: SitePublishDeps = {},
+): Promise<TaskResult> {
+  try {
+    const credentials = await store.getAccountCredentials(account.account_id);
+    const loginUrl = credentials?.login_url || account.login_url;
+    const username = credentials?.login_name?.trim();
+    const password = credentials?.password;
+    if (!loginUrl || !username || !password) throw new Error(LOGIN_REQUIRED);
+    const origin = siteApiOrigin(loginUrl);
+    const token = await login(deps, origin, username, password);
+    const rows = await listExact(deps, origin, token, task.title);
+    if (rows.length !== 1 || !rows[0]?.id) {
+      return {
+        status: 'reviewing',
+        url: task.url ?? '',
+        error_message: null,
+        remaining_quota: null,
+      };
+    }
+    const row = rows[0];
+    const status = (row.status ?? '').toLowerCase();
+    const isPublished = /published|online|已发布|已上架|上线/u.test(status);
+    const isRejected = /rejected|failed|退回|拒绝/u.test(status);
+    return {
+      status: isPublished ? 'success' : isRejected ? 'failed' : 'reviewing',
+      url: ownedSiteLinks(row.id).join('\n'),
+      error_message: isRejected ? `后台状态：${row.status}` : null,
+      remaining_quota: null,
+    };
+  } catch (error) {
+    return {
+      status: 'reviewing',
+      url: task.url ?? '',
+      error_message: error instanceof Error ? error.message : '复核暂不可用',
+      remaining_quota: null,
+    };
   }
 }

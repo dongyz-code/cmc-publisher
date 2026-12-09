@@ -1,7 +1,10 @@
 import { queueConcurrency } from '@/configs/static.js';
 import { holdAfterResult, holdIfNotReady } from '@/hooks/channel-login/hold.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
-import { publishOwnedSite } from '@/hooks/customer-content/channels/site-api.js';
+import {
+  publishOwnedSite,
+  reviewOwnedSite,
+} from '@/hooks/customer-content/channels/site-api.js';
 import {
   ensureAccountBrowser,
   releaseAccountBrowser,
@@ -26,6 +29,8 @@ export type WorkerDeps = {
   ensureBrowser?: typeof ensureAccountBrowser;
   releaseBrowser?: typeof releaseAccountBrowser;
   publishSite?: typeof publishOwnedSite;
+  reviewTask?: WorkerDeps['runTask'];
+  reviewSite?: typeof reviewOwnedSite;
 };
 
 function isDefiniteQuotaExhaustion(message: string | null) {
@@ -124,12 +129,6 @@ export async function runClaimedTask(
     if (await holdIfNotReady(store, task, account, endpoint, deps.checkLogin))
       return;
 
-    // 发布前扣减预估配额
-    if (account.quota_remaining !== null) {
-      const newRemaining = Math.max(0, account.quota_remaining - 1);
-      await store.syncQuotaRemaining(account.account_id, newRemaining);
-    }
-
     taskAttemptId = await store.recordTaskAttempt(task.task_id);
 
     const started = Date.now();
@@ -192,6 +191,91 @@ export async function runClaimedTask(
   }
 }
 
+export async function runDueReview(store: TaskStore, deps: WorkerDeps = {}) {
+  if (!store.claimReviewingTask) return;
+  const task = await store.claimReviewingTask();
+  if (!task?.account_id) return;
+  const account = await store.getAccount(task.account_id);
+  if (!account) {
+    await store.releaseReviewClaim?.(task.task_id);
+    return;
+  }
+  if (isOwnedSite(task.channel)) {
+    try {
+      const result = await (deps.reviewSite ?? reviewOwnedSite)(
+        store,
+        task,
+        account,
+      );
+      await store.finishReview?.(task.task_id, result);
+    } catch (error) {
+      console.error(
+        'review owned-site publication failed',
+        task.task_id,
+        error,
+      );
+      await store.releaseReviewClaim?.(task.task_id);
+    } finally {
+      await store.unholdAccountBrowser?.(account.account_id);
+    }
+    return;
+  }
+  let browserOpened = false;
+  try {
+    await store.holdAccountBrowser(account.account_id);
+    const rules = getChannelPrompt(task.channel);
+    const { endpoint } = await (deps.ensureBrowser ?? ensureAccountBrowser)(
+      store,
+      account.account_id,
+      account.login_url || rules.loginUrl,
+    );
+    browserOpened = true;
+    const result = await (deps.reviewTask ?? deps.runTask ?? runPublishTask)(
+      { ...task, review_only: true },
+      endpoint,
+      account.login_identity,
+    );
+    const safeResult =
+      result.status === 'failed' &&
+      (result.error_message?.includes('需要重新登录') ||
+        result.error_message?.includes('状态不确定'))
+        ? {
+            ...result,
+            status: 'reviewing' as const,
+            url: task.url,
+          }
+        : result;
+    await store.finishReview?.(task.task_id, safeResult);
+    try {
+      await (deps.releaseBrowser ?? releaseAccountBrowser)(
+        store,
+        account.account_id,
+      );
+    } catch (error) {
+      console.error('close review browser failed', account.account_id, error);
+    }
+  } catch (error) {
+    console.error('review publication failed', task.task_id, error);
+    await store.releaseReviewClaim?.(task.task_id);
+    if (browserOpened) {
+      try {
+        await (deps.releaseBrowser ?? releaseAccountBrowser)(
+          store,
+          account.account_id,
+        );
+      } catch (closeError) {
+        console.error(
+          'close failed review browser failed',
+          account.account_id,
+          closeError,
+        );
+      }
+    } else {
+      await store.unholdAccountBrowser?.(account.account_id);
+    }
+  }
+}
+
 export function startWorker(store: TaskStore, deps: WorkerDeps = {}) {
   const concurrency = deps.concurrency ?? queueConcurrency;
   let stopped = false;
@@ -214,6 +298,16 @@ export function startWorker(store: TaskStore, deps: WorkerDeps = {}) {
               error instanceof Error ? error.message : 'unknown error',
             );
           })
+          .finally(() => {
+            active -= 1;
+            void tick();
+          });
+      }
+      // Public task queue has priority. Review accepted posts only in an idle slot.
+      if (!stopped && active < concurrency) {
+        active += 1;
+        void runDueReview(store, deps)
+          .catch((error) => console.error('review worker failed', error))
           .finally(() => {
             active -= 1;
             void tick();

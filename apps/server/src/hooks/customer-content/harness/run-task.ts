@@ -69,6 +69,7 @@ export function writeAttachPatch(
   taskId: string,
   endpoint: string,
   provider?: { name: string; config: Record<string, unknown> },
+  reasoningEffort?: 'off' | 'low',
 ) {
   if (!ENDPOINT_PATTERN.test(endpoint)) throw new Error('账号浏览器地址无效');
   mkdirSync(patchesDir, { recursive: true });
@@ -77,7 +78,7 @@ export function writeAttachPatch(
     file,
     JSON.stringify(
       [
-        ...harnessModelPatch(),
+        ...harnessModelPatch(reasoningEffort),
         {
           insert: [
             { name: '@deepseek-ai/dsh-browser-use' },
@@ -463,6 +464,7 @@ export function spawnHarness(
     textOnly?: boolean;
     /** 超时后写给调用方的原因。登录核对沿用默认文案。 */
     timeoutMessage?: string;
+    reasoningEffort?: 'off' | 'low';
   } = {},
 ) {
   assertHarnessNode();
@@ -482,7 +484,12 @@ export function spawnHarness(
   }
   const patch = options.textOnly
     ? writeModelPatch(patchId)
-    : writeAttachPatch(patchId, endpoint, options.provider);
+    : writeAttachPatch(
+        patchId,
+        endpoint,
+        options.provider,
+        options.reasoningEffort,
+      );
   const cleanup = () => {
     rmSync(patch, { force: true });
     if (isolatedHome) {
@@ -687,6 +694,7 @@ export function runPublishTask(
 
   return spawnHarness(task.task_id, endpoint, prompt, {
     workspace,
+    reasoningEffort: task.review_only ? 'off' : undefined,
     timeoutMessage: '发布执行超时，提交状态不确定，需人工核对；不要重试',
   }).then(({ code, detail }) => {
     try {

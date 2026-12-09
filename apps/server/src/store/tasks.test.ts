@@ -31,7 +31,7 @@ test('recordTaskAttempt writes an auditable attempt with a sequence number', asy
   assert.deepEqual(calls[2]!.params.slice(1), ['task-1', 'account-1', 2, now]);
 });
 
-test('daily quota selection counts distinct tasks by last attempt date regardless of result status', async () => {
+test('task assignment does not infer live platform quota from attempt counts', async () => {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
   const task = {
     task_id: 'task-1',
@@ -63,7 +63,10 @@ test('daily quota selection counts distinct tasks by last attempt date regardles
     ) =>
       run(async (sql, params = []) => {
         statements.push({ sql, params });
-        if (sql.includes('SELECT * FROM') && sql.includes('DISTINCT ON (channel)'))
+        if (
+          sql.includes('SELECT * FROM') &&
+          sql.includes('DISTINCT ON (channel)')
+        )
           return [task];
         if (sql.includes('SELECT a.account_id, a.name'))
           return [{ account_id: 'account-1', name: 'publisher' }];
@@ -78,16 +81,15 @@ test('daily quota selection counts distinct tasks by last attempt date regardles
   const quotaQuery = statements.find((statement) =>
     statement.sql.includes('SELECT a.account_id, a.name'),
   )!;
+  assert.doesNotMatch(quotaQuery.sql, /SELECT COUNT\(\*\) FROM \(/u);
+  assert.doesNotMatch(quotaQuery.sql, /latest_attempt|publish_task_attempt/u);
   assert.match(
     quotaQuery.sql,
-    /SELECT COUNT\(\*\) FROM \(/u,
+    /COALESCE\(a\.daily_quota, \?\) IS DISTINCT FROM 0/u,
   );
-  assert.match(quotaQuery.sql, /latest_attempt\.attempted_at >= \?/u);
-  assert.match(quotaQuery.sql, /DISTINCT ON \(s\.task_id\)/u);
-  assert.match(quotaQuery.sql, /latest_attempt\.refunded = FALSE/u);
   assert.equal(
     quotaQuery.params.filter((value) => value instanceof Date).length,
-    2,
+    1,
   );
 });
 

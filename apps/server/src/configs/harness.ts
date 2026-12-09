@@ -18,7 +18,7 @@ export function harnessEnv(): NodeJS.ProcessEnv {
 }
 
 /** 复用 CMC-AI 的 OpenAI 兼容地址时，切换到 Harness 自带的 pi-ai 适配器。 */
-export function harnessModelPatch() {
+export function harnessModelPatch(reasoningEffort?: 'off' | 'low') {
   const config = ROOT.AI?.deepseek;
   const baseUrl =
     config?.baseUrl?.trim() || 'https://api.deepseek.com/anthropic';
@@ -30,7 +30,11 @@ export function harnessModelPatch() {
       ? [
           {
             id: 'agent-default-model',
-            config: { provider: 'deepseek-official', model: config.model },
+            config: {
+              provider: 'deepseek-official',
+              model: config.model,
+              ...(reasoningEffort ? { reasoningEffort } : {}),
+            },
           },
         ]
       : [];
@@ -46,7 +50,7 @@ export function harnessModelPatch() {
             apiKeyEnv: 'DEEPSEEK_API_KEY',
             api: 'openai-completions',
             baseURL: baseUrl,
-            reasoning: 'low',
+            reasoning: reasoningEffort ?? 'low',
             models: [
               {
                 id: model,
@@ -72,7 +76,11 @@ export function harnessModelPatch() {
     },
     {
       id: 'agent-default-model',
-      config: { provider: 'publisher-deepseek', model },
+      config: {
+        provider: 'publisher-deepseek',
+        model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      },
     },
   ];
 }
