@@ -1,18 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cleanPublicationTitle, removeTask, retryTask } from './task.js';
-
-test('publication title removes delivery metadata and keeps the actual title', () => {
-  assert.equal(
-    cleanPublicationTitle('【自撰内测】2026-12-09 - 失眠的应对方法'),
-    '失眠的应对方法',
-  );
-  assert.equal(
-    cleanPublicationTitle('失眠的应对方法（客户交付）'),
-    '失眠的应对方法',
-  );
-  assert.equal(cleanPublicationTitle('失眠的应对方法'), '失眠的应对方法');
-});
+import { removeTask, retryTask } from './task.js';
 
 function storeWithReviewingTask() {
   let mutations = 0;

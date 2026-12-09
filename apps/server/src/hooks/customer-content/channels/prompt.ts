@@ -5,6 +5,8 @@ import { getChannelPrompt } from './index.js';
 import type { PublishTaskInfo } from '@repo/types';
 import type { ChannelPrompt } from './type.js';
 
+const onlineTitleRules = `线上发文标题必须由 AI 依据稿件生成并统一保存为本任务的 onlineTitle：优先读取原始 Word 正文首段；没有 Word 文件时取正文首个非空段落；没有正文段落时才以任务登记标题为来源。只做规范清理，不改写或概括真实标题：移除“发布平台：”及其字段值、栏目署名/栏目名、日期批次和【】/[]内部标记，清理首尾连接符和多余空格。保留疾病名、药品名、剂量、否定词和标题原有语义；不得从后续 H1/H2/H3 正文标题另造线上标题。任务登记标题继续保留上游提供的登记内容（包括内测标记），onlineTitle 仅用于平台标题、查重和后台回查。同一任务内各处使用完全相同的 onlineTitle；清理后为空或存在无法判断的署名/标题边界时停止并说明原因。`;
+
 export function publishMode(task: PublishTaskInfo, channel: ChannelPrompt) {
   if (channel.publishMode === 'disabled') return 'disabled' as const;
   if (channel.publishMode === 'draft-only') return 'draft' as const;
@@ -25,9 +27,9 @@ export function buildPublishTaskPrompt(
 只读复核已提交的稿件，不得新建、保存草稿或再次提交。
 
 1. 使用当前账号已登录后台并核对身份：${expectedIdentity || '未提供时根据账号绑定身份确认'}。
-2. 进入内容管理列表，按完整任务标题精确查询：${task.title}。如平台标题规范有改写，可用任务标题完整文字或后台文章 ID 核对，不使用前缀猜测。
-3. 读取后台记录的文章 ID 和真实状态。审核中继续返回 reviewing；已发布返回 success；明确失败/退回返回 failed 并说明后台状态。
-4. 链接只从后台记录的 ID 规范化生成，禁止打开公开链接。搜狐链接格式为 https://www.sohu.com/a/<文章数字ID>_<搜狐账号数字ID>；账号 ID 必须来自后台或账号身份信息，不能用 publisher 内部 UUID。抖音必须取后台已核对的 /note/ 加 19 位数字链接。头条必须取后台已核对的 19 位数字 ID 并规范为 https://www.toutiao.com/article/<ID>。其他平台使用后台记录的正式链接。
+2. 登记标题为：${task.title}。${onlineTitleRules}生成 onlineTitle 后，进入内容管理列表按 onlineTitle 精确查询，并比较正文全文，不用前缀猜测。
+3. 读取后台记录的文章 ID 和真实状态。审核中继续返回 reviewing；明确失败/退回返回 failed 并说明后台状态。${channel.channel === '搜狐' ? '搜狐以后台卡片 DOM 状态为准；后台显示已发布时，按完整线上标题访问公开文章页，读取整页并核对完整标题；只有公开页 HTTP 200 且标题同源对应时才标记 success。审核中的公开页 404 继续保持 reviewing，不能判失败。' : '其他平台以后台记录状态为准。'}
+4. 链接按渠道规则规范化。搜狐先从后台卡片取得文章数字 ID 和搜狐账号数字 ID，规范为 https://www.sohu.com/a/<文章ID>_<账号ID>；账号 ID 必须来自搜狐后台，不能用 publisher 内部 UUID。头条使用后台核实的 19 位 ID 规范为 https://www.toutiao.com/article/<ID>。抖音图文用 /note/<19位ID>，视频用 /video/<19位ID>，均从后台作品记录确认 ID。微信公众号只复查草稿，不生成公开链接。其他渠道使用后台记录的正式链接。
 5. 若后台暂时没有记录、页面仍审核中或核验不确定，返回 reviewing，保留已知链接，不尝试发布。页面要求重新登录也返回 reviewing 并写明需重新登录，避免丢失本次提交记录。
 
 只把一个合法 JSON 对象写到 ${join(resultsDir, `${task.task_id}.json`)}：
@@ -46,8 +48,11 @@ export function buildPublishTaskPrompt(
   if (task.summary) extras.push(`- 指定摘要：${task.summary}`);
   if (task.cover) extras.push(`- 指定封面：${task.cover}`);
   const resultPath = join(resultsDir, `${task.task_id}.json`);
+  const titleSource = task.file_path?.toLowerCase().endsWith('.docx')
+    ? '原稿是 Word；正文 HTML/纯文本从该 Word 转换得到，线上标题从 Word 正文首段提取。'
+    : '如请求附有 Word 原稿，线上标题从 Word 正文首段提取；没有 Word 原稿时从清理后的任务登记标题取值。';
   const source = task.content_html.trim()
-    ? `已整理的 HTML 正文（保留原稿结构）：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；从 HTML 提取。'}`
+    ? `${titleSource}\n\n已整理的 HTML 正文（保留原稿结构）：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；从 HTML 提取。'}`
     : task.file_path
       ? `读取原始稿件文件：${task.file_path}\n先加载 office 技能。PDF 用 office_render 阅读页面文字和排版。无法由上传转换器处理的 Word/DOC 先用 office_convert 转成 txt 读取正文，再用 office_render 核对版式。不要在浏览器里打开本地文件。`
       : `HTML 正文：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；按渠道要求从 HTML 提取。'}`;
@@ -62,7 +67,7 @@ export function buildPublishTaskPrompt(
 - 账号名称：${task.account_name ?? ''}
 - 已绑定平台身份：${expectedIdentity || '未提供，无法核对时停止'}
 - 品牌：${task.brand || '未指定'}
-- 标题：${task.title}
+- 任务登记标题：${task.title}
 ${extras.join('\n')}
 - 有效操作模式：${modeInstruction}
 
@@ -72,12 +77,13 @@ ${extras.join('\n')}
 
 1. 确认当前是指定渠道后台，并用页面实际身份与上方“已绑定平台身份”核对；账号名称是内部备注，不是平台身份。身份不一致或无法核对就停止，按统一协议返回“需要重新登录”。绝不切换账号或登录其他账号。
 2. 登录页、验证码、扫码、手机确认、选择账号、注册/绑定/入驻页：停止，不继续编辑，不输入凭证，不发验证码、不授权、不发布。按统一协议返回“需要重新登录”。
-3. 按下方渠道专属步骤检查材料并填写。凡页面事实与规则不符、账号/标题/素材不确定，先停，不猜测、不编造。
-4. 最终提交最多一次。草稿保存后可以按精确标题只读核对；公开发布得到受理回执后立即返回回执里的链接，不访问公开 URL。本次发布结束后系统会在闲时另起只读后台复核任务，不要为拖慢当前发布而留在后台等状态落定。
-5. 草稿只有在明确保存成功后返回 success。公开发布得到平台受理回执后，立即返回 reviewing 和回执直接提供的链接；搜狐回执若含文章 ID，可按规则规范成正式文章链接。不得猜测 ID 或访问公开链接。
-6. 报错或停止时保留当前账号浏览器和页面现场，不要关闭浏览器、关闭后台标签页或离开错误页面。按结果协议写回后结束本次执行，等待人工处理。
-7. 提交前遇到页面加载慢、元素引用失效、遮罩或工具超时，先重新观察当前页面，再按实际可见入口恢复；同一步最多恢复两次。可以等待加载、刷新页面快照、重新定位或滚动到可见区域，不要反复使用失效引用。已填写正文时不要刷新整页或离开编辑器导致内容丢失。身份、稿件内容或素材仍不确定时停止。最终提交后的异常只允许只读核对，不重新点击提交，不重新创建文章。
-8. 新建文章前先在内容管理和草稿列表按本稿精确标题检查；渠道要求短标题时同时检查任务标题及本次采用的线上标题。已有同标题记录时停止并报告“同标题已存在，需人工核对”，不要再新建或再次提交，也不要仅凭同名记录把本任务判成功。
+3. ${onlineTitleRules}正文中的 H1/H2/H3 等层级标题只属于正文结构，不得用小标题替代 onlineTitle，也不要为统一标题而删除正文标题层级。按下方渠道规则检查材料；页面事实、账号或正文不确定时停止，不猜测、不编造。
+4. 发布前按完整 onlineTitle 查重，并比较正文全文。只有标题和全文都一致，才判为同一篇稿；仅标题相同但全文不同不算同稿，不用标题前缀或片段做模糊匹配。
+5. 正文不得残留字面 Markdown 加粗标记 **、__ 或空行/空段落。清除标记和空段落，保留文字内容及原稿实际加粗、标题、列表、表格等结构。
+6. 最终提交最多一次。草稿保存后可以按精确标题只读核对；公开发布得到受理回执后立即返回回执里的链接，不访问公开 URL。本次发布结束后系统会在闲时另起只读后台复核任务，不要为拖慢当前发布而留在后台等状态落定。
+7. 草稿只有在明确保存成功后返回 success。公开发布得到平台受理回执后，立即返回 reviewing 和回执直接提供的链接；不得猜测 ID 或访问公开链接。
+8. 报错或停止时保留当前账号浏览器和页面现场，不要关闭浏览器、关闭后台标签页或离开错误页面。按结果协议写回后结束本次执行，等待人工处理。
+9. 提交前遇到页面加载慢、元素引用失效、遮罩或工具超时，先重新观察当前页面，再按实际可见入口恢复；同一步最多恢复两次。可以等待加载、刷新页面快照、重新定位或滚动到可见区域，不要反复使用失效引用。已填写正文时不要刷新整页或离开编辑器导致内容丢失。身份、稿件内容或素材仍不确定时停止。最终提交后的异常只允许只读核对，不重新点击提交，不重新创建文章。
 
 ## 渠道专属操作步骤
 

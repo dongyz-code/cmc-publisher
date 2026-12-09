@@ -19,24 +19,6 @@ type EnqueueBody = PublishAction['task.enqueue']['req'];
 type ListBody = PublishAction['task.list']['req'];
 type TaskId = { task_id?: string };
 
-/** Strip only recognizable delivery metadata; retain the manuscript's real title. */
-export function cleanPublicationTitle(raw: string) {
-  return raw
-    .trim()
-    .replace(/[【\[(（]([^】\])）]*)[】\])）]/gu, (whole, inner: string) =>
-      /内测|自撰|客户|交付|批次|日期|\b20\d{2}[-/.年]?\d{1,2}/u.test(inner)
-        ? ''
-        : whole,
-    )
-    .replace(
-      /^\s*20\d{2}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?\s*[-—_：:]?\s*/u,
-      '',
-    )
-    .replace(/\s+/gu, ' ')
-    .replace(/^[\s\-—_：:|]+|[\s\-—_：:|]+$/gu, '')
-    .trim();
-}
-
 export async function enqueueTask(
   store: TaskStore,
   body: EnqueueBody | undefined,
@@ -51,8 +33,7 @@ export async function enqueueTask(
     : null;
 
   const channel = canonicalChannel(requiredText(body.channel));
-  const title = cleanPublicationTitle(body.title as string);
-  if (!title) throw new ApiError('清理内部标记后标题为空');
+  const title = requiredText(body.title);
   const taskId = body.request_id || randomUUID();
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(taskId))
     throw new ApiError('request_id 必须为 UUID');
