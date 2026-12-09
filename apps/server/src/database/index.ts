@@ -6,6 +6,7 @@ import { prefixMap } from '@/configs/utils.js';
 import type { ColType } from '@repo/tables';
 
 export { getFilterQuery, getUpdateSql } from '@m170/sql';
+export { migrateDatabase } from './migrations/index.js';
 
 export const pgsql = new PostgreSql({ ...ROOT.pg, min: 0, max: 100 });
 

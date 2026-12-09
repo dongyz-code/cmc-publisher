@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
 import { prefixMap } from '@/configs/utils.js';
-import { migratePublisherSchema } from './migrations/publisher.js';
+import { migrateDatabase } from '@/database/index.js';
 
 import type { PoolConfigCustom } from '@m170/sql';
 import type {
@@ -313,7 +313,7 @@ export async function openTaskStore(config: PoolConfigCustom) {
       'publish_login_session',
     ],
   });
-  await migratePublisherSchema(db);
+  await migrateDatabase(db);
   return new TaskStore(db, schema);
 }
 
