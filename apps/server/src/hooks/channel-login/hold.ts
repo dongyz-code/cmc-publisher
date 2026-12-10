@@ -1,39 +1,10 @@
-import { runLoginCheck } from '@/hooks/channel-login/check.js';
 import { needsLogin } from '@/hooks/channel-login/phrase.js';
 
-import type { PublishAccount } from '@repo/types';
-import type { LoginCheckResult, TaskResult, TaskStore } from '@/store/tasks.js';
+import type { TaskResult, TaskStore } from '@/store/tasks.js';
 
-type CheckLogin = (
-  account: PublishAccount,
-  endpoint: string,
-) => Promise<LoginCheckResult>;
-
-/**
- * 还没确认已登录就先看浏览器。未登录则标记账号并将任务回队，返回 true。
- * 已登录返回 false，调用方继续发布。
- */
-export async function holdIfNotReady(
-  store: TaskStore,
-  task: { task_id: string },
-  account: PublishAccount,
-  endpoint: string,
-  checkLogin: CheckLogin = runLoginCheck,
-) {
-  if (account.login_status === 'ready') return false;
-  const check = await checkLogin(account, endpoint);
-  await store.applyLoginCheck(account.account_id, check);
-  if (check.login_status === 'ready') return false;
-  // 账号未就绪：任务回队，等人重新登录后再试
-  await store.requeueTask(task.task_id);
-  await store.markAccountLoginRequired(account.account_id);
-  return true;
-}
-
-/** 发布撞上登录页时，任务回队，账号标记需要重登。返回 true 表示已处理。 */
+/** 发布撞上登录页。返回 true 时调用方应换已登录账号，换不到则任务保持 pending。 */
 export async function holdAfterResult(
   store: TaskStore,
-  task: { task_id: string },
   accountId: string,
   result: TaskResult,
 ) {
@@ -45,7 +16,5 @@ export async function holdAfterResult(
     login_block: null,
     error_message: result.error_message,
   });
-  await store.requeueTask(task.task_id);
-  await store.markAccountLoginRequired(accountId);
   return true;
 }

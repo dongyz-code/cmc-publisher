@@ -1,5 +1,5 @@
 import { queueConcurrency } from '@/configs/static.js';
-import { holdAfterResult, holdIfNotReady } from '@/hooks/channel-login/hold.js';
+import { holdAfterResult } from '@/hooks/channel-login/hold.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
   publishOwnedSite,
@@ -13,14 +13,10 @@ import { runPublishTask } from '@/hooks/customer-content/harness/run-task.js';
 import { isOwnedSite } from '@/store/tasks.js';
 
 import type { PublishAccount, PublishTaskInfo } from '@repo/types';
-import type { LoginCheckResult, TaskResult, TaskStore } from '@/store/tasks.js';
+import type { TaskResult, TaskStore } from '@/store/tasks.js';
 
 export type WorkerDeps = {
   concurrency?: number;
-  checkLogin?: (
-    account: PublishAccount,
-    endpoint: string,
-  ) => Promise<LoginCheckResult>;
   runTask?: (
     task: PublishTaskInfo,
     endpoint: string,
@@ -73,7 +69,7 @@ export async function runClaimedTask(
     return;
   }
 
-  const account = await store.getAccount(task.account_id);
+  let account = await store.getAccount(task.account_id);
   if (!account) {
     await store.finish(task.task_id, {
       status: 'failed',
@@ -84,97 +80,124 @@ export async function runClaimedTask(
     return;
   }
 
-  const closeAfterSuccess = async () => {
+  const releaseBrowserFor = async (accountId: string) => {
     try {
-      await releaseBrowser(store, account.account_id);
+      await releaseBrowser(store, accountId);
     } catch (error) {
-      // 发布结果已经确定，清理失败不能改写成发布失败；保留账号暂停供人工处理。
       console.error(
         'close account browser failed',
-        account.account_id,
+        accountId,
         error instanceof Error ? error.message : 'unknown error',
       );
     }
   };
+  const nextLoggedInAccount = async (failed: PublishAccount) => {
+    const next = await store.switchToNextAccount(
+      task.task_id,
+      task.channel,
+      failed.account_id,
+    );
+    if (!next) return undefined;
+    const loaded = await store.getAccount(next.account_id);
+    if (!loaded || loaded.login_status !== 'ready') {
+      if (loaded) return nextLoggedInAccount(loaded);
+      await store.requeueTask(task.task_id);
+      return undefined;
+    }
+    task.account_id = loaded.account_id;
+    task.account_name = loaded.name ?? null;
+    return loaded;
+  };
   let completedResult: TaskResult | undefined;
   let taskAttemptId: string | undefined;
   try {
-    if (isOwnedSite(task.channel)) {
+    while (account) {
+      if (account.login_status !== 'ready') {
+        account = await nextLoggedInAccount(account);
+        continue;
+      }
+
+      if (isOwnedSite(task.channel)) {
+        const started = Date.now();
+        console.log(
+          `[publish] ${task.task_id} start ${task.channel} ${task.title}`,
+        );
+        const result = await (deps.publishSite ?? publishOwnedSite)(
+          store,
+          task,
+          account,
+        );
+        completedResult = result;
+        console.log(
+          `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
+        );
+        if (await holdAfterResult(store, account.account_id, result)) {
+          account = await nextLoggedInAccount(account);
+          continue;
+        }
+        await store.finish(task.task_id, result);
+        return;
+      }
+
+      // 执行期间先保留现场；只有成功关闭浏览器才解除，失败不阻塞其他账号。
+      await store.holdAccountBrowser(account.account_id);
+      const { endpoint } = await ensureBrowser(
+        store,
+        account.account_id,
+        account.login_url || channelRules.loginUrl,
+      );
+      taskAttemptId = await store.recordTaskAttempt(task.task_id);
+
       const started = Date.now();
       console.log(
         `[publish] ${task.task_id} start ${task.channel} ${task.title}`,
       );
-      const result = await (deps.publishSite ?? publishOwnedSite)(
-        store,
-        task,
-        account,
-      );
+      const result = await runTask(task, endpoint, account.login_identity);
       completedResult = result;
       console.log(
         `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
       );
-      if (await holdAfterResult(store, task, account.account_id, result))
+
+      // 用 Harness 观测值矫正预估配额
+      if (result.remaining_quota !== null) {
+        try {
+          await store.syncQuotaRemaining(
+            account.account_id,
+            result.remaining_quota,
+          );
+        } catch (error) {
+          console.error(
+            'sync publish quota failed',
+            account.account_id,
+            error instanceof Error ? error.message : 'unknown error',
+          );
+        }
+      }
+
+      // 编辑器报额度用完时标记当天不再分配该账号
+      if (
+        result.status === 'failed' &&
+        isDefiniteQuotaExhaustion(result.error_message) &&
+        !result.error_message?.includes('提交状态不确定')
+      ) {
+        await store.markQuotaBlocked(account.account_id);
+        if (taskAttemptId) await store.cancelTaskAttempt(taskAttemptId);
+        await store.requeueTask(task.task_id);
         return;
+      }
+
+      if (await holdAfterResult(store, account.account_id, result)) {
+        await releaseBrowserFor(account.account_id);
+        account = await nextLoggedInAccount(account);
+        continue;
+      }
+      if (result.status === 'success' || result.status === 'reviewing') {
+        // 先释放浏览器再结束任务，避免队列提前选中同账号而关闭下一篇的窗口。
+        await releaseBrowserFor(account.account_id);
+      }
       await store.finish(task.task_id, result);
       return;
     }
-
-    // 执行期间先保留现场；只有成功关闭浏览器才解除，失败不阻塞其他账号。
-    await store.holdAccountBrowser(account.account_id);
-    const { endpoint } = await ensureBrowser(
-      store,
-      account.account_id,
-      account.login_url || channelRules.loginUrl,
-    );
-    if (await holdIfNotReady(store, task, account, endpoint, deps.checkLogin))
-      return;
-
-    taskAttemptId = await store.recordTaskAttempt(task.task_id);
-
-    const started = Date.now();
-    console.log(
-      `[publish] ${task.task_id} start ${task.channel} ${task.title}`,
-    );
-    const result = await runTask(task, endpoint, account.login_identity);
-    completedResult = result;
-    console.log(
-      `[publish] ${task.task_id} ${result.status} ${((Date.now() - started) / 1000).toFixed(1)}s ${result.error_message ?? ''}`,
-    );
-
-    // 用 Harness 观测值矫正预估配额
-    if (result.remaining_quota !== null) {
-      try {
-        await store.syncQuotaRemaining(
-          account.account_id,
-          result.remaining_quota,
-        );
-      } catch (error) {
-        console.error(
-          'sync publish quota failed',
-          account.account_id,
-          error instanceof Error ? error.message : 'unknown error',
-        );
-      }
-    }
-
-    // 编辑器报额度用完时标记当天不再分配该账号
-    if (
-      result.status === 'failed' &&
-      isDefiniteQuotaExhaustion(result.error_message) &&
-      !result.error_message?.includes('提交状态不确定')
-    ) {
-      await store.markQuotaBlocked(account.account_id);
-      if (taskAttemptId) await store.cancelTaskAttempt(taskAttemptId);
-      await store.requeueTask(task.task_id);
-      return;
-    }
-
-    if (await holdAfterResult(store, task, account.account_id, result)) return;
-    if (result.status === 'success' || result.status === 'reviewing') {
-      // 先释放浏览器再结束任务，避免队列提前选中同账号而关闭下一篇的窗口。
-      await closeAfterSuccess();
-    }
-    await store.finish(task.task_id, result);
   } catch (error) {
     const errorMessage =
       error instanceof Error ? error.message : '发布执行失败';

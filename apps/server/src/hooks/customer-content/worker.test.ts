@@ -71,6 +71,11 @@ function fixture() {
     markAccountLoginRequired: async () => {
       events.push('login-hold');
     },
+    switchToNextAccount: async () => {
+      events.push('login-hold');
+      events.push('requeue');
+      return undefined;
+    },
   } as unknown as TaskStore;
   const deps: WorkerDeps = {
     ensureBrowser: async () => {
@@ -199,7 +204,7 @@ test('uncertain quota failure remains charged', async () => {
   assert.ok(!f.events.includes('refund-attempt'));
 });
 
-test('login expiry keeps the browser and stops the account through existing login handling', async () => {
+test('login expiry releases the browser and leaves the task pending when no other account is ready', async () => {
   const f = fixture();
   f.deps.runTask = async () => ({ ...failure, error_message: '需要重新登录' });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
@@ -208,29 +213,52 @@ test('login expiry keeps the browser and stops the account through existing logi
     'open',
     'attempt',
     'login-required',
-    'requeue',
+    'close',
     'login-hold',
+    'requeue',
   ]);
-  assert.equal(f.isHeld(), true);
+  assert.equal(f.isHeld(), false);
+  assert.equal(f.results.length, 0);
 });
 
-test('login check before publication does not consume a publishing attempt', async () => {
+test('logged-out account switches to another ready account and continues', async () => {
+  const f = fixture();
+  const second = {
+    ...f.account,
+    account_id: 'account-2',
+    name: '二号',
+    login_status: 'ready',
+  } as PublishAccount;
+  f.store.getAccount = async (accountId: string) => {
+    if (accountId === 'account-2') return second;
+    return f.account;
+  };
+  f.store.switchToNextAccount = async () => {
+    f.events.push('switch');
+    return { account_id: 'account-2', name: '二号' };
+  };
+  let runs = 0;
+  f.deps.runTask = async () => {
+    runs += 1;
+    if (runs === 1) return { ...failure, error_message: '需要重新登录' };
+    return success;
+  };
+  await runClaimedTask(f.store, f.task.task_id, f.deps);
+  assert.equal(runs, 2);
+  assert.equal(f.results[0]?.status, 'success');
+  assert.ok(f.events.includes('switch'));
+  assert.ok(!f.events.includes('requeue'));
+  assert.equal(f.isHeld(), false);
+});
+
+test('account that is not logged in does not open a browser and stays pending', async () => {
   const f = fixture();
   f.store.getAccount = async () =>
     ({ ...f.account, login_status: 'unknown' }) as PublishAccount;
-  f.deps.checkLogin = async () => ({
-    login_status: 'login_required',
-    login_block: 'qr',
-    error_message: '需要扫码登录',
-  });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, [
-    'hold',
-    'open',
-    'login-required',
-    'requeue',
-    'login-hold',
-  ]);
+  assert.deepEqual(f.events, ['login-hold', 'requeue']);
+  assert.equal(f.isHeld(), false);
+  assert.equal(f.results.length, 0);
 });
 
 test('successful-looking quota error mentioning uncertain submission is charged', async () => {
@@ -274,7 +302,7 @@ test('owned-site authentication failure holds login status and requeues without 
     error_message: '需要重新登录',
   });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['login-required', 'requeue', 'login-hold']);
+  assert.deepEqual(f.events, ['login-required', 'login-hold', 'requeue']);
 });
 
 test('uncertain submission with an authentication error must not requeue automatically', async () => {

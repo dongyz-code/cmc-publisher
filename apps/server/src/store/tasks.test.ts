@@ -93,6 +93,7 @@ test('task assignment does not infer live platform quota from attempt counts', a
     quotaQuery.params.filter((value) => value instanceof Date).length,
     1,
   );
+  assert.match(quotaQuery.sql, /FOR UPDATE OF a SKIP LOCKED/u);
 });
 
 test('review schedule is calculated before it is stored', async () => {
@@ -135,4 +136,102 @@ test('attempt refund preserves the audit row and marks it non-billable', async (
   const store = new TaskStore(db as never, 'public');
   await store.cancelTaskAttempt('attempt-1');
   assert.match(statement, /UPDATE .*publish_task_attempt SET refunded = 1/u);
+});
+
+function keepaliveQuery(state: {
+  loginStatus?: string;
+  browserHold?: boolean;
+  running?: boolean;
+  session?: boolean;
+  pending?: boolean;
+  others?: Array<{ account_id: string; name: string }>;
+  missing?: boolean;
+}) {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const answer = async (sql: string, params: unknown[] = []) => {
+    calls.push({ sql, params });
+    if (sql.includes('SELECT account_id, channel')) {
+      if (state.missing) return [];
+      return [
+        {
+          account_id: 'account-1',
+          channel: '搜狐',
+          login_status: state.loginStatus ?? 'ready',
+          browser_hold: state.browserHold ?? false,
+        },
+      ];
+    }
+    if (sql.includes('SELECT channel FROM')) {
+      return [{ channel: '搜狐' }];
+    }
+    if (sql.includes('SELECT a.account_id, a.name')) {
+      return state.others ?? [];
+    }
+    if (sql.includes("status = 'pending'")) {
+      return state.pending ? [{ ok: 1 }] : [];
+    }
+    if (sql.includes("status = 'running'")) {
+      return state.running ? [{ ok: 1 }] : [];
+    }
+    if (sql.includes('publish_login_session')) {
+      return state.session ? [{ ok: 1 }] : [];
+    }
+    return [];
+  };
+  const db = {
+    transactions: async (
+      run: (
+        query: (sql: string, params?: unknown[]) => Promise<unknown[]>,
+      ) => Promise<unknown>,
+    ) => run(answer),
+    query: answer,
+  };
+  return { db, calls };
+}
+
+test('login keepalive does not hold an account the queue still needs', async () => {
+  const busy = keepaliveQuery({ running: true });
+  const busyStore = new TaskStore(busy.db as never, 'public');
+  assert.equal(await busyStore.reserveLoginKeepalive('account-1'), false);
+  assert.equal(
+    busy.calls.some((call) => call.sql.includes('browser_hold = TRUE')),
+    false,
+  );
+
+  const onlyAccount = keepaliveQuery({ pending: true, others: [] });
+  const onlyStore = new TaskStore(onlyAccount.db as never, 'public');
+  assert.equal(await onlyStore.reserveLoginKeepalive('account-1'), false);
+  const spareCheck = onlyAccount.calls.find((call) =>
+    call.sql.includes('SELECT a.account_id, a.name'),
+  );
+  assert.ok(spareCheck);
+  assert.doesNotMatch(spareCheck.sql, /FOR UPDATE/u);
+  assert.equal(
+    onlyAccount.calls.some((call) => call.sql.includes('browser_hold = TRUE')),
+    false,
+  );
+
+  const spare = keepaliveQuery({
+    pending: true,
+    others: [{ account_id: 'account-2', name: '备用' }],
+  });
+  const spareStore = new TaskStore(spare.db as never, 'public');
+  assert.equal(await spareStore.reserveLoginKeepalive('account-1'), true);
+  assert.equal(
+    spare.calls.some((call) => call.sql.includes('browser_hold = TRUE')),
+    true,
+  );
+});
+
+test('publish asks for the account when no other login is free', async () => {
+  const blocked = keepaliveQuery({ pending: true, others: [] });
+  const blockedStore = new TaskStore(blocked.db as never, 'public');
+  assert.equal(await blockedStore.publishNeedsAccount('account-1'), true);
+
+  const open = keepaliveQuery({
+    pending: true,
+    others: [{ account_id: 'account-2', name: '备用' }],
+  });
+  const openStore = new TaskStore(open.db as never, 'public');
+  assert.equal(await openStore.publishNeedsAccount('account-1'), false);
 });

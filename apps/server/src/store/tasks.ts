@@ -71,6 +71,48 @@ export function beijingDayStart(now = new Date()): Date {
   return new Date(startUtc8 - 8 * 3_600_000);
 }
 
+function readyAccountQuery(
+  channel: string,
+  now: Date,
+  excludeAccountId?: string,
+  lock = true,
+) {
+  const channelName = canonicalChannel(channel);
+  const channelDefault = CHANNEL_DAILY_LIMIT[channelName] ?? null;
+  const accountChannels = channelGroup(channel);
+  const filters = [
+    `a.channel IN (${accountChannels.map(() => '?').join(', ')})`,
+    `a.login_status = 'ready'`,
+    `a.browser_hold = FALSE`,
+    `(a.quota_blocked_at IS NULL OR a.quota_blocked_at < ?)`,
+    `NOT EXISTS (
+               SELECT 1 FROM ${TASK} r
+               WHERE r.account_id = a.account_id AND r.status = 'running'
+             )`,
+    `NOT EXISTS (
+               SELECT 1 FROM ${LOGIN_SESSION} l
+               WHERE l.account_id = a.account_id
+                 AND l.status = 'active' AND l.expires_at > NOW()
+             )`,
+    `COALESCE(a.daily_quota, ?) IS DISTINCT FROM 0`,
+  ];
+  const params: unknown[] = [...accountChannels];
+  if (excludeAccountId) {
+    filters.splice(1, 0, 'a.account_id <> ?');
+    params.push(excludeAccountId);
+  }
+  params.push(beijingDayStart(now), channelDefault);
+  const locking = lock ? '\n           FOR UPDATE OF a SKIP LOCKED' : '';
+  return {
+    sql: `SELECT a.account_id, a.name
+           FROM ${ACCOUNT} a
+           WHERE ${filters.join('\n             AND ')}
+           ORDER BY a.create_timestamp ASC
+           LIMIT 1${locking}`,
+    params,
+  };
+}
+
 /** 北京时间（UTC+8）当天日期字符串，格式 YYYY-MM-DD。 */
 export function beijingDay(now = new Date()): string {
   const utc8ms = now.getTime() + 8 * 3_600_000;
@@ -379,6 +421,21 @@ export class TaskStore {
     return rows[0] ? toAccount(rows[0]) : undefined;
   }
 
+  /** 已登录账号，优先刷新最久没有打开过页面的。 */
+  async listReadyLoginAccounts(): Promise<PublishAccount[]> {
+    const rows = await this.query<AccountRow>(
+      `SELECT account_id, name, channel, login_url, login_identity, headless,
+              browser_status, login_status, login_block, login_checked_at,
+              quota_blocked_at, daily_quota, quota_remaining, quota_day,
+              endpoint, debug_port, browser_pid,
+              create_timestamp, last_update_timestamp
+       FROM ${ACCOUNT}
+       WHERE login_status = 'ready'
+       ORDER BY login_checked_at ASC NULLS FIRST, create_timestamp ASC, account_id ASC`,
+    );
+    return rows.map(toAccount);
+  }
+
   /** 仅用于更新时保留旧字段，不向浏览器执行器提供凭证。 */
   async getAccountCredentials(accountId: string) {
     const rows = await this.query<{
@@ -673,6 +730,94 @@ export class TaskStore {
     );
   }
 
+  /**
+   * 维系登录前占住空闲账号。正在发布、正在登录，或这个账号是待发队列要用的那个时，不占。
+   */
+  async reserveLoginKeepalive(
+    accountId: string,
+    now = new Date(),
+  ): Promise<boolean> {
+    return this.db.transactions(async (query: Query) => {
+      const rows = await query<{
+        account_id: string;
+        channel: string;
+        login_status: string;
+        browser_hold: boolean;
+      }>(
+        `SELECT account_id, channel, login_status, browser_hold
+         FROM ${ACCOUNT} WHERE account_id = ? FOR UPDATE`,
+        [accountId],
+      );
+      const account = rows[0];
+      if (!account) return false;
+      if (account.login_status !== 'ready') return false;
+      if (account.browser_hold) return false;
+      const running = await query(
+        `SELECT 1 FROM ${TASK}
+         WHERE account_id = ? AND status = 'running'
+         LIMIT 1`,
+        [accountId],
+      );
+      if (running.length) return false;
+      const sessions = await query(
+        `SELECT 1 FROM ${LOGIN_SESSION}
+         WHERE account_id = ? AND status = 'active' AND expires_at > NOW()
+         LIMIT 1`,
+        [accountId],
+      );
+      if (sessions.length) return false;
+      const needed = await this.channelNeedsAccount(
+        query,
+        account.channel,
+        accountId,
+        now,
+      );
+      if (needed) return false;
+      await query(
+        `UPDATE ${ACCOUNT}
+         SET browser_hold = TRUE, last_update_timestamp = ?
+         WHERE account_id = ? AND browser_hold = FALSE`,
+        [now, accountId],
+      );
+      return true;
+    });
+  }
+
+  /** 待发稿已经没有别的可登录账号时，当前这个账号要让给发布。 */
+  async publishNeedsAccount(accountId: string, now = new Date()) {
+    const rows = await this.query<{ channel: string }>(
+      `SELECT channel FROM ${ACCOUNT} WHERE account_id = ?`,
+      [accountId],
+    );
+    const channel = rows[0]?.channel;
+    if (!channel) return false;
+    return this.channelNeedsAccount(
+      (sql, params = []) => this.query(sql, params),
+      channel,
+      accountId,
+      now,
+    );
+  }
+
+  private async channelNeedsAccount(
+    query: Query,
+    channel: string,
+    accountId: string,
+    now: Date,
+  ) {
+    const names = channelGroup(channel);
+    const pending = await query(
+      `SELECT 1 FROM ${TASK}
+       WHERE status = 'pending' AND channel IN (${names.map(() => '?').join(', ')})
+       LIMIT 1`,
+      names,
+    );
+    if (!pending.length) return false;
+    const ready = readyAccountQuery(channel, now, accountId, false);
+    const others = await query<{ account_id: string }>(ready.sql, ready.params);
+    return others.length === 0;
+  }
+
   async applyLoginCheck(
     accountId: string,
     check: LoginCheckResult,
@@ -965,7 +1110,6 @@ export class TaskStore {
       if (!tasks.length) return undefined;
 
       const now = new Date();
-      const todayStart = beijingDayStart(now);
 
       for (const task of tasks) {
         // 百家号：直接 claim，worker 立即标 failed
@@ -984,32 +1128,11 @@ export class TaskStore {
         }
 
         // 平台剩余量以执行前页面观测为准；本地只跳过被明确暂停的账号/渠道。
-        const channelName = canonicalChannel(task.channel);
-        const channelDefault = CHANNEL_DAILY_LIMIT[channelName] ?? null;
-        const accountChannels = channelGroup(task.channel);
-
-        // 账号级 0 或渠道暂停表示不分配。
+        // 账号级 0 或渠道暂停表示不分配。未登录的账号不进入候选。
+        const readyAccount = readyAccountQuery(task.channel, now);
         const accts = await query<{ account_id: string; name: string }>(
-          `SELECT a.account_id, a.name
-           FROM ${ACCOUNT} a
-           WHERE a.channel IN (${accountChannels.map(() => '?').join(', ')})
-             AND a.login_status = 'ready'
-             AND a.browser_hold = FALSE
-             AND (a.quota_blocked_at IS NULL OR a.quota_blocked_at < ?)
-             AND NOT EXISTS (
-               SELECT 1 FROM ${TASK} r
-               WHERE r.account_id = a.account_id AND r.status = 'running'
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM ${LOGIN_SESSION} l
-               WHERE l.account_id = a.account_id
-                 AND l.status = 'active' AND l.expires_at > NOW()
-             )
-             AND COALESCE(a.daily_quota, ?) IS DISTINCT FROM 0
-           ORDER BY a.create_timestamp ASC
-           LIMIT 1
-           FOR UPDATE OF a SKIP LOCKED`,
-          [...accountChannels, todayStart, channelDefault],
+          readyAccount.sql,
+          readyAccount.params,
         );
 
         const acct = accts[0];
@@ -1076,24 +1199,33 @@ export class TaskStore {
              WHERE active_login.account_id = ${TASK}.account_id
                AND active_login.status = 'active' AND active_login.expires_at > NOW()
            )
+           AND NOT EXISTS (
+             SELECT 1 FROM ${ACCOUNT} held
+             WHERE held.account_id = ${TASK}.account_id AND held.browser_hold = TRUE
+           )
          ORDER BY review_after ASC, task_id ASC
          LIMIT 1 FOR UPDATE SKIP LOCKED`,
         [now, new Date(now.getTime() - 30 * 60_000)],
       );
       const task = rows[0];
       if (!task) return undefined;
+      if (task.account_id) {
+        const accounts = await query<{ browser_hold: boolean }>(
+          `SELECT browser_hold FROM ${ACCOUNT} WHERE account_id = ? FOR UPDATE`,
+          [task.account_id],
+        );
+        if (!accounts[0] || accounts[0].browser_hold) return undefined;
+        await query(
+          `UPDATE ${ACCOUNT} SET browser_hold = TRUE, last_update_timestamp = ?
+           WHERE account_id = ? AND browser_hold = FALSE`,
+          [now, task.account_id],
+        );
+      }
       await query(
         `UPDATE ${TASK} SET review_claimed_at = ?, last_update_timestamp = ?
          WHERE task_id = ? AND status = 'reviewing'`,
         [now, now, task.task_id],
       );
-      if (task.account_id) {
-        await query(
-          `UPDATE ${ACCOUNT} SET browser_hold = TRUE, last_update_timestamp = ?
-           WHERE account_id = ?`,
-          [now, task.account_id],
-        );
-      }
       return toInfo(task);
     });
   }
@@ -1154,6 +1286,50 @@ export class TaskStore {
         [now, now, taskId],
       );
       return 'pending';
+    });
+  }
+
+  /**
+   * 当前账号未登录：放开它，改派到另一个已登录账号。
+   * 没有可换的账号时，任务回到 pending，不再占用通道。
+   */
+  async switchToNextAccount(
+    taskId: string,
+    channel: string,
+    failedAccountId: string,
+    now = new Date(),
+  ): Promise<{ account_id: string; name: string } | undefined> {
+    return this.db.transactions(async (query: Query) => {
+      await query(
+        `UPDATE ${ACCOUNT}
+         SET login_status = 'login_required', browser_hold = FALSE,
+             last_update_timestamp = ?
+         WHERE account_id = ?`,
+        [now, failedAccountId],
+      );
+      const readyAccount = readyAccountQuery(channel, now, failedAccountId);
+      const accts = await query<{ account_id: string; name: string }>(
+        readyAccount.sql,
+        readyAccount.params,
+      );
+      const acct = accts[0];
+      if (!acct) {
+        await query(
+          `UPDATE ${TASK}
+           SET status = 'pending', account_id = NULL, account_name = NULL,
+               url = NULL, error_message = NULL, last_update_timestamp = ?
+           WHERE task_id = ? AND status = 'running'`,
+          [now, taskId],
+        );
+        return undefined;
+      }
+      await query(
+        `UPDATE ${TASK}
+         SET account_id = ?, account_name = ?, last_update_timestamp = ?
+         WHERE task_id = ? AND status = 'running'`,
+        [acct.account_id, acct.name, now, taskId],
+      );
+      return acct;
     });
   }
 

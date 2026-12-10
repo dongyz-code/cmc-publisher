@@ -29,5 +29,5 @@ const app = buildApp({
 });
 
 await app.listen({ host: HOST, port: PORT });
-addSchedule();
+addSchedule(store);
 console.log(`\nhttp://${HOST}:${PORT}/`);
