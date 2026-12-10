@@ -403,7 +403,6 @@ export async function publishOwnedSite(
     const origin = siteApiOrigin(loginUrl);
     const token = await login(deps, origin, username, password);
     const existing = await listExact(deps, origin, token, task.title);
-    if (existing.length) return failed('同标题已存在');
 
     const diseases = await postJson<{ picklist?: { disease?: Disease[] } }>(
       deps,

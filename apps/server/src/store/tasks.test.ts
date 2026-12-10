@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import dayjs from 'dayjs';
 import { TaskStore } from './tasks.js';
 
 test('recordTaskAttempt writes an auditable attempt with a sequence number', async () => {
@@ -92,6 +93,35 @@ test('task assignment does not infer live platform quota from attempt counts', a
     quotaQuery.params.filter((value) => value instanceof Date).length,
     1,
   );
+});
+
+test('review schedule is calculated before it is stored', async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const db = {
+    query: async (sql: string, params: unknown[] = []) => {
+      calls.push({ sql, params });
+      return [];
+    },
+  };
+  const store = new TaskStore(db as never, 'public');
+  const now = new Date('2026-12-10T06:36:06.916Z');
+  const result = {
+    status: 'reviewing' as const,
+    url: null,
+    error_message: null,
+    remaining_quota: null,
+  };
+
+  await store.finish('task-1', result, now);
+  await store.finishReview('task-1', result, now);
+  await store.releaseReviewClaim('task-1', now);
+
+  for (const call of calls) {
+    assert.doesNotMatch(call.sql, /INTERVAL/u);
+  }
+  assert.deepEqual(calls[0]!.params[3], dayjs(now).add(2, 'hour').toDate());
+  assert.deepEqual(calls[1]!.params[3], dayjs(now).add(4, 'hour').toDate());
+  assert.deepEqual(calls[2]!.params[0], dayjs(now).add(30, 'minute').toDate());
 });
 
 test('attempt refund preserves the audit row and marks it non-billable', async () => {

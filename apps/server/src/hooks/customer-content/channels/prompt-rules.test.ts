@@ -3,7 +3,7 @@ import test from 'node:test';
 import { getChannelPrompt } from './index.js';
 import { buildPublishTaskPrompt } from './prompt.js';
 
-test('shared publishing prompt separates manuscript title from heading hierarchy and checks full text', () => {
+test('shared publishing prompt separates manuscript title from heading hierarchy', () => {
   const channel = getChannelPrompt('搜狐');
   const prompt = buildPublishTaskPrompt({
     task_id: 'task-1',
@@ -32,6 +32,7 @@ test('shared publishing prompt separates manuscript title from heading hierarchy
   assert.match(prompt, /发布平台/u);
   assert.match(prompt, /栏目署名/u);
   assert.match(prompt, /不得用小标题替代 onlineTitle/u);
+  assert.doesNotMatch(prompt, /查重/u);
   assert.match(prompt, /AI 依据稿件生成/u);
   assert.match(prompt, /Markdown 加粗标记 \*\*/u);
   assert.match(prompt, /空行\/空段落/u);

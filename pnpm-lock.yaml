@@ -224,6 +224,9 @@ importers:
       '@repo/types':
         specifier: workspace:^
         version: link:../types
+      dayjs:
+        specifier: ^1.11.23
+        version: 1.11.23
       fastify:
         specifier: ^5.12.5
         version: 5.12.8

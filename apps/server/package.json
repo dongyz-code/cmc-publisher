@@ -21,6 +21,7 @@
     "@repo/fastify": "workspace:^",
     "@repo/tables": "workspace:^",
     "@repo/types": "workspace:^",
+    "dayjs": "^1.11.23",
     "fastify": "^5.12.5",
     "mammoth": "^1.13.1"
   },

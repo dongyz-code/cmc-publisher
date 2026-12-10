@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import dayjs from 'dayjs';
 import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
 import { prefixMap } from '@/configs/utils.js';
@@ -284,6 +285,10 @@ function toListItem(row: TaskRow): PublishTaskListItem {
 
 function likePattern(value: string) {
   return `%${value.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+}
+
+function after(from: Date, amount: number, unit: 'hour' | 'minute') {
+  return dayjs(from).add(amount, unit).toDate();
 }
 
 type Query = <T = Record<string, unknown>>(
@@ -1031,20 +1036,23 @@ export class TaskStore {
     });
   }
 
-  async finish(taskId: string, result: TaskResult) {
+  async finish(taskId: string, result: TaskResult, now = new Date()) {
+    let reviewAfter: Date | null = null;
+    if (result.status === 'reviewing') {
+      reviewAfter = after(now, 2, 'hour');
+    }
     await this.query(
       `UPDATE ${TASK}
        SET status = ?, url = ?, error_message = ?,
-           review_after = CASE WHEN ? = 'reviewing' THEN ? + INTERVAL '2 hours' ELSE NULL END,
+           review_after = ?,
            review_claimed_at = NULL, last_update_timestamp = ?
        WHERE task_id = ? AND status = 'running'`,
       [
         result.status,
         result.url,
         result.error_message,
-        result.status,
-        new Date(),
-        new Date(),
+        reviewAfter,
+        now,
         taskId,
       ],
     );
@@ -1091,19 +1099,21 @@ export class TaskStore {
   }
 
   async finishReview(taskId: string, result: TaskResult, now = new Date()) {
-    const stillReviewing = result.status === 'reviewing';
+    let reviewAfter: Date | null = null;
+    if (result.status === 'reviewing') {
+      reviewAfter = after(now, 4, 'hour');
+    }
     await this.query(
       `UPDATE ${TASK}
        SET status = ?, url = COALESCE(NULLIF(?, ''), url), error_message = ?,
-           review_after = CASE WHEN ? THEN ? + INTERVAL '4 hours' ELSE NULL END,
+           review_after = ?,
            review_claimed_at = NULL, last_update_timestamp = ?
        WHERE task_id = ? AND status = 'reviewing'`,
       [
         result.status,
         result.url,
         result.error_message,
-        stillReviewing,
-        now,
+        reviewAfter,
         now,
         taskId,
       ],
@@ -1113,9 +1123,9 @@ export class TaskStore {
   async releaseReviewClaim(taskId: string, now = new Date()) {
     await this.query(
       `UPDATE ${TASK} SET review_claimed_at = NULL,
-         review_after = ? + INTERVAL '30 minutes', last_update_timestamp = ?
+         review_after = ?, last_update_timestamp = ?
        WHERE task_id = ? AND status = 'reviewing'`,
-      [now, now, taskId],
+      [after(now, 30, 'minute'), now, taskId],
     );
   }
 

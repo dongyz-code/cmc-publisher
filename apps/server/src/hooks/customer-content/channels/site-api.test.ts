@@ -152,13 +152,28 @@ test('draft-only task saves through API without publishing', async (t) => {
   assert.equal(f.calls.filter((call) => call.body.publish).length, 0);
 });
 
-test('duplicate title stops before AI reading and mutation requests', async (t) => {
+test('existing title does not stop a new publication', async (t) => {
   const f = fixture(t);
-  f.setCreated(true);
+  const fetch = f.deps.fetch!;
+  let listed = 0;
+  f.deps.fetch = async (url, init) => {
+    if (String(url).endsWith('/wiki/list')) {
+      listed += 1;
+      const list =
+        listed === 1
+          ? [{ id: 'article-old', title: f.task.title }]
+          : [
+              { id: 'article-old', title: f.task.title },
+              { id: 'article-new', title: f.task.title },
+            ];
+      return Response.json({ data: { list } });
+    }
+    return fetch(url, init);
+  };
   const result = await f.run();
-  assert.equal(result.error_message, '同标题已存在');
-  assert.equal(f.harnessCalls(), 0);
-  assert.equal(f.calls.filter((call) => call.body.add).length, 0);
+  assert.equal(result.status, 'reviewing');
+  assert.equal(f.calls.filter((call) => call.body.add).length, 1);
+  assert.match(result.url ?? '', /article-new/u);
 });
 
 test('transient read failure retries once and then proceeds', async (t) => {
@@ -186,7 +201,7 @@ test('HTTP authentication failure stops before AI or write operations', async (t
   assert.equal(f.harnessCalls(), 0);
 });
 
-test('malformed article list never counts as an empty duplicate check', async (t) => {
+test('malformed article list stops before writing', async (t) => {
   const f = fixture(t);
   const fetch = f.deps.fetch!;
   f.deps.fetch = async (url, init) =>
