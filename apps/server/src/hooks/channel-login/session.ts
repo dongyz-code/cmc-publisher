@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@/configs/error.js';
+import { recordLoginIfBrowserOpen } from '@/hooks/channel-login/check.js';
 import { loginFailure } from '@/hooks/channel-login/failure.js';
 import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
@@ -835,6 +836,12 @@ export async function respondLoginSession(
   });
 }
 
+async function finishCancelledLogin(store: TaskStore, accountId: string) {
+  await stopLoginWork(accountId);
+  await recordLoginIfBrowserOpen(store, accountId);
+  await releaseAccountBrowser(store, accountId);
+}
+
 export async function cancelLoginSession(
   store: TaskStore,
   body: { account_id?: unknown; session_id?: unknown; version?: unknown },
@@ -848,8 +855,7 @@ export async function cancelLoginSession(
       throw new ApiError('登录会话已变化，请刷新后重试');
     if (TERMINAL.has(session.status)) {
       if (session.status === 'cancelled') {
-        await stopLoginWork(accountId);
-        await releaseAccountBrowser(store, accountId);
+        await finishCancelledLogin(store, accountId);
       }
       return snapshot(store, session);
     }
@@ -867,8 +873,7 @@ export async function cancelLoginSession(
         false,
       );
       observed.delete(accountId);
-      await stopLoginWork(accountId);
-      await releaseAccountBrowser(store, accountId);
+      await finishCancelledLogin(store, accountId);
       return snapshot(store, cancelled);
     } catch (error) {
       if (

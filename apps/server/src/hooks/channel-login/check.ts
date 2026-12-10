@@ -7,6 +7,7 @@ import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
   ensureAccountBrowser,
+  findAccountBrowser,
   releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
@@ -73,6 +74,51 @@ export async function runLoginCheck(
 ): Promise<LoginCheckResult> {
   const response = await runLoginHarness(endpoint, checkLoginRequest(account));
   return interpretLoginHarnessResult(response, account.login_identity);
+}
+
+export type CloseLoginDeps = {
+  findBrowser?: (
+    accountId: string,
+  ) => Promise<{ endpoint: string } | undefined>;
+  runCheck?: typeof runLoginCheck;
+};
+
+/** 关闭前读取已经打开的页面。人手动扫码后，这里把登录结果写入账号。读不到则保持原状态。 */
+export async function recordLoginIfBrowserOpen(
+  store: TaskStore,
+  accountId: string,
+  deps: CloseLoginDeps = {},
+) {
+  const findBrowser = deps.findBrowser ?? findAccountBrowser;
+  const runCheck = deps.runCheck ?? runLoginCheck;
+  let endpoint = '';
+  try {
+    const browser = await findBrowser(accountId);
+    endpoint = browser?.endpoint ?? '';
+  } catch (error) {
+    console.error(
+      'read login before close failed',
+      accountId,
+      error instanceof Error ? error.message : 'unknown error',
+    );
+    return;
+  }
+  if (!endpoint) return;
+  const account = await store.getAccount(accountId);
+  if (!account) return;
+  try {
+    await withLoginLock(accountId, async () => {
+      if (await store.hasRunningTask(accountId)) return;
+      const check = await runCheck(account, endpoint);
+      await store.applyLoginCheck(accountId, check);
+    });
+  } catch (error) {
+    console.error(
+      'read login before close failed',
+      accountId,
+      error instanceof Error ? error.message : 'unknown error',
+    );
+  }
 }
 
 export async function checkAccount(

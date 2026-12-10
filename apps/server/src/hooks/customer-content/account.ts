@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@/configs/error.js';
 import { assertLoginIdle } from '@/hooks/channel-login/activity.js';
+import { recordLoginIfBrowserOpen } from '@/hooks/channel-login/check.js';
 import { cancelLoginSession } from '@/hooks/channel-login/session.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
@@ -171,6 +172,7 @@ export async function openAccount(
 export async function closeAccount(
   store: TaskStore,
   body: AccountId | undefined,
+  recordLogin: typeof recordLoginIfBrowserOpen = recordLoginIfBrowserOpen,
 ) {
   const accountId = requiredText(body?.account_id);
   assertLoginIdle(accountId);
@@ -185,6 +187,7 @@ export async function closeAccount(
       version: loginSession.version,
     });
   } else {
+    await recordLogin(store, accountId);
     await releaseAccountBrowser(store, accountId);
   }
   return 'ok' as const;
