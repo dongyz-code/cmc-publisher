@@ -1,5 +1,5 @@
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync } from 'node:fs';
+import { extname, join } from 'node:path';
 import { dayJsformat } from '@m170/utils/node';
 import { initDirs, initTempDirs } from '@/lib/utils/dirs.js';
 
@@ -9,8 +9,6 @@ const root = join(import.meta.dirname, '../../');
 export const rootDir = root;
 
 export const dataDir = join(root, 'data');
-export const tasksDir = join(root, 'tasks');
-export const resultsDir = join(root, 'results');
 export const browsersDir = join(dataDir, 'browsers');
 export const patchesDir = join(dataDir, 'patches');
 
@@ -31,11 +29,26 @@ export function datedTempDir(date = new Date()) {
   return dir;
 }
 
-/** 一次发布或登录的浏览器截图、页面快照和控制台日志。 */
-export function browserArtifactDir(taskId: string, date = new Date()) {
-  const dir = join(datedTempDir(date), 'browser', safeName(taskId));
-  mkdirSync(dir, { recursive: true });
+/**
+ * 一次 Harness 执行的工作目录，也是沙箱允许读写的根。
+ * 任务说明、原稿副本、结果和截图都在这个目录里。
+ */
+export function harnessRunDir(taskId: string, date = new Date()) {
+  const dir = join(datedTempDir(date), 'run', safeName(taskId));
+  mkdirSync(join(dir, 'browser'), { recursive: true });
   return dir;
+}
+
+/** 把原稿复制进工作目录。返回 Harness 在当前目录里使用的文件名。 */
+export function stageManuscript(workspace: string, filePath: string) {
+  const name = `source${extname(filePath)}`;
+  copyFileSync(filePath, join(workspace, name));
+  return name;
+}
+
+/** 同一次执行里的浏览器截图、页面快照和控制台日志。 */
+export function browserArtifactDir(taskId: string, date = new Date()) {
+  return join(harnessRunDir(taskId, date), 'browser');
 }
 
 /** Harness 操作日志。按日期存放，保留时间长于截图。 */

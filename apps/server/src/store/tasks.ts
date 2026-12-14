@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc.js';
+
+dayjs.extend(utc);
+
+const BEIJING_OFFSET_MINUTES = 8 * 60;
 import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
 import { prefixMap } from '@/configs/utils.js';
@@ -60,16 +65,13 @@ export function channelGroup(channel: string) {
     : [canonicalChannel(channel)];
 }
 
-/** 北京时间（UTC+8）当天零点的 UTC 时刻。 */
+function beijing(now: Date) {
+  return dayjs(now).utcOffset(BEIJING_OFFSET_MINUTES);
+}
+
+/** 北京时间（UTC+8）当天零点。 */
 export function beijingDayStart(now = new Date()): Date {
-  const utc8ms = now.getTime() + 8 * 3_600_000;
-  const d = new Date(utc8ms);
-  const startUtc8 = Date.UTC(
-    d.getUTCFullYear(),
-    d.getUTCMonth(),
-    d.getUTCDate(),
-  );
-  return new Date(startUtc8 - 8 * 3_600_000);
+  return beijing(now).startOf('day').toDate();
 }
 
 function readyAccountQuery(
@@ -114,11 +116,14 @@ function readyAccountQuery(
   };
 }
 
-/** 北京时间（UTC+8）当天日期字符串，格式 YYYY-MM-DD。 */
+/** 北京时间（UTC+8）当天日期，格式 YYYY-MM-DD。 */
 export function beijingDay(now = new Date()): string {
-  const utc8ms = now.getTime() + 8 * 3_600_000;
-  const d = new Date(utc8ms);
-  return d.toISOString().slice(0, 10);
+  return beijing(now).format('YYYY-MM-DD');
+}
+
+/** 北京时间（UTC+8）当前小时，0–23。 */
+export function beijingHour(now = new Date()): number {
+  return beijing(now).hour();
 }
 
 export type CreateAccountInput = {
@@ -332,6 +337,10 @@ function likePattern(value: string) {
 
 function after(from: Date, amount: number, unit: 'hour' | 'minute') {
   return dayjs(from).add(amount, unit).toDate();
+}
+
+function before(from: Date, amount: number, unit: 'hour' | 'minute') {
+  return dayjs(from).subtract(amount, unit).toDate();
 }
 
 type Query = <T = Record<string, unknown>>(
@@ -1226,7 +1235,7 @@ export class TaskStore {
            )
          ORDER BY review_after ASC, task_id ASC
          LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        [now, new Date(now.getTime() - 30 * 60_000)],
+        [now, before(now, 30, 'minute')],
       );
       const task = rows[0];
       if (!task) return undefined;

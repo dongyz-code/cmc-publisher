@@ -83,9 +83,9 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 `account.login` 打开或附着这个号的浏览器，能填的先填。停住时把 `login_block` 写成 `password`、`sms`、`qr`、`captcha` 之一。调用方补上缺的材料后再调。探活确认已在后台，`login_status` 改为 `ready`，`login_block` 清空。
 
-密码和验证码不写入 `tasks/`、`results/`，也不出现在任何导出里。二维码图片只在 `login_block = qr` 时随账号导出给出（字段 `qr_image`，Base64 PNG）。
+密码和验证码不写入 Harness 工作目录，也不出现在任何导出里。二维码图片只在 `login_block = qr` 时随账号导出给出（字段 `qr_image`，Base64 PNG）。
 
-探活规则写在 `hooks/channel-login/channels/*.ts` 的 `login`。检查任务是 `tasks/login-<account_id>.md`，原始结果是 `results/login-<account_id>.json`，入库后以 `login_status` 和 `login_checked_at` 为准。
+探活规则写在 `hooks/channel-login/channels/*.ts` 的 `login`。登录结果由 Harness 工具交回，入库后以 `login_status` 和 `login_checked_at` 为准。
 
 掉登录只影响这个号。把它标成 `login_required`，从可发集合里拿掉。已经排着的稿留在发布队列里，不因为这个号掉线而失败。
 
@@ -133,7 +133,7 @@ CMC-AI                              发布机 127.0.0.1:3090
 
 ## 渠道规则
 
-这些规则写在 `hooks/customer-content/channels/*.ts` 的 `publish` 字段，随 `tasks/<task_id>.md` 交给 Harness。Harness 只附着这次选中的那个 `endpoint`。一篇只提交一次。`submit` 不是 `true` 时只保存草稿。
+这些规则写在 `hooks/customer-content/channels/*.ts` 的 `publish` 字段，随工作目录里的 `task.md` 交给 Harness。Harness 只附着这次选中的那个 `endpoint`。一篇只提交一次。`submit` 不是 `true` 时只保存草稿。
 
 | 渠道       | 每天每号 | 发布时执行规则                                                                                                                                                                                                                                                                              |
 | ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -204,11 +204,10 @@ PostgreSQL，库 `cmc_publisher`。表名带 `prefixMap.db` 前缀。非生产�
 
 | 路径                         | 内容                               |
 | ---------------------------- | ---------------------------------- |
-| `apps/server/tasks/`         | 交给浏览器的说明。不含密码和验证码 |
-| `apps/server/results/`       | 浏览器写回的原始 JSON              |
+| `apps/server/static/temp/<日期>/run/<任务ID>/` | 一次执行的工作目录。`task.md`、`source.*`、`result.json`、`browser/` 都在这里 |
 | `apps/server/data/browsers/` | 各账号的 Chrome 目录               |
 | `apps/server/data/patches/`  | 这一次附着用的补丁                 |
-| `apps/server/static/temp/`   | 二维码和别的临时图片               |
+| `apps/server/static/temp/`   | 登录临时目录，以及按日期存放的执行目录 |
 | `apps/server/.dsh/`          | Harness 的 profile                 |
 
 ## 组件和接口

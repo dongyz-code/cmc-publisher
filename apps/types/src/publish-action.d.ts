@@ -107,7 +107,7 @@ export type PublishTaskInfo = {
   summary: string | null;
   /** 微信封面，路径或 URL。 */
   cover: string | null;
-  /** 上传的原始文件路径（不入库，仅运行时传递给 writeTaskFile）。 */
+  /** 上传的原始文件路径。不入库；运行时复制进 Harness 工作目录后再交给模型读取。 */
   file_path?: string | null;
   submit: boolean;
   status: PublishTaskStatus;

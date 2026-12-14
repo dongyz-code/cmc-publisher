@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import dayjs from 'dayjs';
-import { TaskStore } from './tasks.js';
+import { beijingDay, beijingDayStart, beijingHour, TaskStore } from './tasks.js';
 
 test('recordTaskAttempt writes an auditable attempt with a sequence number', async () => {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
@@ -124,6 +124,31 @@ test('review schedule is calculated before it is stored', async () => {
   assert.deepEqual(calls[0]!.params[3], dayjs(now).add(2, 'hour').toDate());
   assert.deepEqual(calls[1]!.params[3], dayjs(now).add(4, 'hour').toDate());
   assert.deepEqual(calls[2]!.params[0], dayjs(now).add(30, 'minute').toDate());
+});
+
+test('beijing calendar and stale review claims use dayjs dates', async () => {
+  const oneAm = new Date('2026-12-10T17:10:00.000Z');
+  assert.equal(beijingDay(oneAm), '2026-12-11');
+  assert.equal(beijingHour(oneAm), 1);
+  assert.equal(beijingDayStart(oneAm).toISOString(), '2026-12-10T16:00:00.000Z');
+
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const db = {
+    transactions: async (
+      run: (
+        query: (sql: string, params?: unknown[]) => Promise<unknown[]>,
+      ) => Promise<unknown>,
+    ) =>
+      run(async (sql, params = []) => {
+        calls.push({ sql, params });
+        return [];
+      }),
+  };
+  const store = new TaskStore(db as never, 'public');
+  const now = new Date('2026-12-10T06:36:06.916Z');
+  await store.claimReviewingTask(now);
+  assert.doesNotMatch(calls[0]!.sql, /INTERVAL/u);
+  assert.deepEqual(calls[0]!.params[1], dayjs(now).subtract(30, 'minute').toDate());
 });
 
 test('attempt refund preserves the audit row and marks it non-billable', async () => {

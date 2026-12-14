@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { dataDir, resultsDir } from '@/configs/dirs.js';
+import { dataDir, harnessRunDir } from '@/configs/dirs.js';
 import { publishOwnedSite } from './site-api.js';
 
 import type { TestContext } from 'node:test';
@@ -70,28 +70,29 @@ function fixture(t: TestContext) {
       assert.equal(endpoint, '');
       assert.equal(options?.textOnly, true);
       assert.equal(options?.provider, undefined);
+      const workspace = options!.workspace!;
       if (task.file_path) {
         assert.match(prompt, /office_render.*标题层级/);
         assert.match(prompt, /对应层级的 h1-h6/);
+        assert.match(prompt, /当前工作目录的 source\.docx/);
+        assert.equal(prompt.includes(task.file_path), false);
+        assert.equal(existsSync(join(workspace, 'source.docx')), true);
       }
+      workspaces.add(workspace);
       writeFileSync(
-        join(resultsDir, `wiki-${task.task_id}.json`),
+        join(workspace, 'choice.json'),
         JSON.stringify({
           diseases: ['失眠'],
           content_html: preparedHtml,
         }),
       );
-      const workspace = options!.workspace!;
-      workspaces.add(workspace);
       return { code: 0, detail: '', answer: '', workspace };
     },
   };
   t.after(() => {
     for (const workspace of workspaces) {
-      rmSync(join(workspace, 'diseases.txt'), { force: true });
-      rmdirSync(workspace);
+      rmSync(workspace, { recursive: true, force: true });
     }
-    rmSync(join(resultsDir, `wiki-${task.task_id}.json`), { force: true });
     rmSync(join(dataDir, 'prepared', `wiki-${task.task_id}.json`), {
       force: true,
     });
@@ -243,6 +244,39 @@ test('uncertain publish request is sent only once', async (t) => {
   };
   assert.match((await f.run()).error_message!, /提交状态不确定/);
   assert.equal(writes, 1);
+});
+
+test('only choice.json in the harness workspace is read', async (t) => {
+  const f = fixture(t);
+  const manuscript = join(dataDir, `test-manuscript-${f.task.task_id}.docx`);
+  writeFileSync(manuscript, 'source bytes');
+  t.after(() => {
+    rmSync(manuscript, { force: true });
+    rmSync(harnessRunDir(`wiki-${f.task.task_id}`), {
+      recursive: true,
+      force: true,
+    });
+  });
+  f.task.file_path = manuscript;
+  f.task.content_html = '';
+  f.deps.runHarness = async (_id, _endpoint, prompt, options) => {
+    const workspace = options?.workspace ?? '';
+    assert.match(prompt, /当前工作目录的 source\.docx/);
+    assert.equal(prompt.includes(manuscript), false);
+    assert.equal(existsSync(join(workspace, 'source.docx')), true);
+    writeFileSync(
+      join(workspace, `wiki-${f.task.task_id}.json`),
+      JSON.stringify({
+        diseases: ['失眠'],
+        content_html: '<p>正文</p>',
+      }),
+    );
+    return { code: 0, detail: '', answer: '', workspace };
+  };
+  assert.match(
+    (await f.run()).error_message!,
+    /未能从稿件确定关联疾病/,
+  );
 });
 
 test('same-task retry reuses prepared upload and a changed upload invalidates it', async (t) => {

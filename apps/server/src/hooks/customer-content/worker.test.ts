@@ -143,39 +143,39 @@ test('reviewing follow-up is read-only and never republishes', async () => {
   assert.equal(f.results[0]?.status, 'success');
 });
 
-test('failed publication preserves the browser and records the original error', async () => {
+test('failed publication closes the browser and records the original error', async () => {
   const f = fixture();
   f.deps.runTask = async () => failure;
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'finish']);
-  assert.equal(f.isHeld(), true);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'close', 'finish']);
+  assert.equal(f.isHeld(), false);
   assert.deepEqual(f.results, [failure]);
 });
 
-test('execution exceptions preserve the browser and finish the task as failed', async () => {
+test('execution exceptions close the browser and finish the task as failed', async () => {
   const f = fixture();
   f.deps.runTask = async () => {
     throw new Error('Harness 超时');
   };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'finish']);
-  assert.equal(f.isHeld(), true);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'close', 'finish']);
+  assert.equal(f.isHeld(), false);
   assert.equal(f.results[0]?.status, 'failed');
   assert.equal(f.results[0]?.error_message, 'Harness 超时');
 });
 
-test('browser attachment errors do not close an existing browser', async () => {
+test('browser attachment errors close the browser and release the account', async () => {
   const f = fixture();
   f.deps.ensureBrowser = async () => {
     throw new Error('调试端口无法连接');
   };
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'finish']);
-  assert.equal(f.isHeld(), true);
+  assert.deepEqual(f.events, ['hold', 'close', 'finish']);
+  assert.equal(f.isHeld(), false);
   assert.equal(f.results[0]?.error_message, '调试端口无法连接');
 });
 
-test('quota exhaustion keeps the browser while preserving quota and requeue handling', async () => {
+test('quota exhaustion closes the browser while preserving quota and requeue handling', async () => {
   const f = fixture();
   f.deps.runTask = async () => ({
     ...failure,
@@ -188,9 +188,10 @@ test('quota exhaustion keeps the browser while preserving quota and requeue hand
     'attempt',
     'quota',
     'refund-attempt',
+    'close',
     'requeue',
   ]);
-  assert.equal(f.isHeld(), true);
+  assert.equal(f.isHeld(), false);
 });
 
 test('uncertain quota failure remains charged', async () => {
@@ -324,8 +325,8 @@ test('uncertain submission mentioning quota must not requeue automatically', asy
     error_message: '额度检查失败；提交状态不确定，需人工核对；不要重试',
   });
   await runClaimedTask(f.store, f.task.task_id, f.deps);
-  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'finish']);
-  assert.equal(f.isHeld(), true);
+  assert.deepEqual(f.events, ['hold', 'open', 'attempt', 'close', 'finish']);
+  assert.equal(f.isHeld(), false);
 });
 
 test('cleanup failure cannot overwrite a confirmed successful publication', async () => {

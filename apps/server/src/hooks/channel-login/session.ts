@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import dayjs from 'dayjs';
 import { ApiError } from '@/configs/error.js';
 import { recordLoginIfBrowserOpen } from '@/hooks/channel-login/check.js';
 import { loginFailure } from '@/hooks/channel-login/failure.js';
@@ -29,8 +30,12 @@ import type {
   TaskStore,
 } from '@/store/tasks.js';
 
-const SESSION_MS = 30 * 60 * 1000;
 const TERMINAL = new Set(['ready', 'failed', 'cancelled', 'expired']);
+
+function sessionExpiry() {
+  return dayjs().add(30, 'minute').toDate();
+}
+
 const activeActions = new Map<string, Promise<unknown>>();
 const activeLoginHarness = new Map<string, AbortController>();
 const observed = new Map<string, { at: number; facts: LoginFacts }>();
@@ -187,7 +192,7 @@ async function createOrUpdate(
     ...patch,
     account_id: accountId,
     version: (existing?.version ?? 0) + 1,
-    expires_at: new Date(Date.now() + SESSION_MS),
+    expires_at: sessionExpiry(),
   };
   await store.saveLoginSession(write);
   return (await store.getLoginSession(accountId))!;
@@ -455,10 +460,10 @@ async function transitionFromHarness(
   if (action === 'observe' && session.stage === target.stage) {
     if (
       target.stage === 'waiting_captcha' &&
-      new Date(session.expires_at).getTime() - Date.now() < 10 * 60 * 1000
+      dayjs(session.expires_at).isBefore(dayjs().add(10, 'minute'))
     ) {
       const extended = await save(store, session, {
-        expires_at: new Date(Date.now() + SESSION_MS),
+        expires_at: sessionExpiry(),
       });
       return { session: extended, facts: result };
     }
@@ -485,7 +490,7 @@ async function transitionFromHarness(
         ? null
         : randomUUID(),
     ...(target.stage === 'waiting_captcha'
-      ? { expires_at: new Date(Date.now() + SESSION_MS) }
+      ? { expires_at: sessionExpiry() }
       : {}),
     message: result.error_message || target.message,
     account_identity: result.account_identity,

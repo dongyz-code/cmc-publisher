@@ -1,13 +1,7 @@
 import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { browserArtifactDir, dataDir, resultsDir } from '@/configs/dirs.js';
+import { dataDir, harnessRunDir, stageManuscript } from '@/configs/dirs.js';
 import { taskTimeoutMs } from '@/configs/static.js';
 import { LOGIN_REQUIRED } from '@/hooks/channel-login/phrase.js';
 import { spawnHarness } from '@/hooks/customer-content/harness/run-task.js';
@@ -185,18 +179,22 @@ async function chooseFromManuscript(
   } catch {
     // 缓存缺失、损坏或不再匹配时重新读稿。
   }
-  const workspace = browserArtifactDir(`wiki-${task.task_id}`);
-  mkdirSync(resultsDir, { recursive: true });
-  const choicePath = join(resultsDir, `wiki-${task.task_id}.json`);
+  const workspace = harnessRunDir(`wiki-${task.task_id}`);
+  const choicePath = join(workspace, 'choice.json');
   rmSync(choicePath, { force: true });
   writeFileSync(
     join(workspace, 'diseases.txt'),
     diseases.map((item) => item.name).join('\n'),
     'utf8',
   );
-  const source = task.file_path
-    ? `读取原始稿件文件：${task.file_path}`
-    : `HTML 正文：\n${task.content_html}\n\n纯文本正文：\n${task.content_text}`;
+  let manuscriptName = '';
+  if (task.file_path) {
+    manuscriptName = stageManuscript(workspace, task.file_path);
+  }
+  let source = `HTML 正文：\n${task.content_html}\n\n纯文本正文：\n${task.content_text}`;
+  if (manuscriptName) {
+    source = `读取当前工作目录的 ${manuscriptName}。`;
+  }
   const needHtml = Boolean(task.file_path) && !task.content_html.trim();
   const fields = needHtml
     ? 'JSON 只有 diseases 和 content_html 两个键。content_html 保留原稿正文的标题层级和排版：原稿中的标题使用对应层级的 h1-h6，普通段落使用 p；保留加粗、斜体、列表和表格等原有结构，文字照录。'
@@ -212,7 +210,7 @@ async function chooseFromManuscript(
 不要操作已经打开的后台页面，不要在页面里保存或发布。
 ${fields}
 标题层级和样式以原稿为准，不要把原稿标题降为普通段落，不要改写，不要补充原稿没有的句子，不要把段内词语拆成标题。示例中的标题标签只说明结构，原稿没有标题就不要新增标题。
-只把一个合法 JSON 对象写到 ${choicePath}。不要 Markdown，不要省略号。下面只说明 JSON 形状，疾病名和段落换成本稿原文：
+只把一个合法 JSON 对象写到当前工作目录的 choice.json。只读写当前工作目录里的文件。不要 Markdown，不要省略号。下面只说明 JSON 形状，疾病名和段落换成本稿原文：
 ${sample}
 写完后立即结束。`;
   const result = await (deps.runHarness ?? spawnHarness)(
@@ -226,9 +224,13 @@ ${sample}
       timeoutMessage: '读稿超时，请重试',
     },
   );
-  if (!existsSync(choicePath))
+  let raw = '';
+  try {
+    raw = readFileSync(choicePath, 'utf8');
+  } catch {
     throw new Error(result.detail || '未能从稿件确定关联疾病');
-  const choice = parseWikiChoice(readFileSync(choicePath, 'utf8'));
+  }
+  const choice = parseWikiChoice(raw);
   if (needHtml && !choice.content_html) throw new Error('未能从稿件得到正文');
   wikiDiseaseIds(choice.diseases, diseases);
   try {

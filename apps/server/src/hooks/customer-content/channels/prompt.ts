@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-import { resultsDir } from '@/configs/dirs.js';
 import { getChannelPrompt } from './index.js';
 
 import type { PublishTaskInfo } from '@repo/types';
@@ -16,10 +14,16 @@ export function publishMode(task: PublishTaskInfo, channel: ChannelPrompt) {
 export function buildPublishTaskPrompt(
   task: PublishTaskInfo,
   expectedIdentity?: string | null,
+  resultPath = 'result.json',
+  manuscriptName = '',
 ) {
   const channel = getChannelPrompt(task.channel);
   const mode = publishMode(task, channel);
   if (task.review_only) {
+    let manuscriptLine = '';
+    if (manuscriptName) {
+      manuscriptLine = `原稿文件在当前工作目录的 ${manuscriptName}。\n`;
+    }
     return `# 发布后状态复核
 
 这是低复杂度只读核对，请直接检查页面事实并返回结果，不做长篇分析或推演。
@@ -31,8 +35,7 @@ export function buildPublishTaskPrompt(
 3. 读取后台记录的文章 ID 和真实状态。审核中继续返回 reviewing；明确失败/退回返回 failed 并说明后台状态。${channel.channel === '搜狐' ? '搜狐以后台卡片 DOM 状态为准；后台显示已发布时，按完整线上标题访问公开文章页，读取整页并核对完整标题；只有公开页 HTTP 200 且标题同源对应时才标记 success。审核中的公开页 404 继续保持 reviewing，不能判失败。' : '其他平台以后台记录状态为准。'}
 4. 链接按渠道规则规范化。搜狐先从后台卡片取得文章数字 ID 和搜狐账号数字 ID，规范为 https://www.sohu.com/a/<文章ID>_<账号ID>；账号 ID 必须来自搜狐后台，不能用 publisher 内部 UUID。头条使用后台核实的 19 位 ID 规范为 https://www.toutiao.com/article/<ID>。抖音图文用 /note/<19位ID>，视频用 /video/<19位ID>，均从后台作品记录确认 ID。微信公众号只复查草稿，不生成公开链接。其他渠道使用后台记录的正式链接。
 5. 若后台暂时没有记录、页面仍审核中或核验不确定，返回 reviewing，保留已知链接，不尝试发布。页面要求重新登录也返回 reviewing 并写明需重新登录，避免丢失本次提交记录。
-
-只把一个合法 JSON 对象写到 ${join(resultsDir, `${task.task_id}.json`)}：
+${manuscriptLine}只把一个合法 JSON 对象写到当前工作目录的 ${resultPath}。截图、页面快照和控制台日志只写当前工作目录下的 browser/。只读写当前工作目录里的文件。
 {"url":"","status":"reviewing","error_message":null,"remaining_quota":null}
 字段必须严格为 url/status/error_message/remaining_quota。复核阶段不探测或变更额度。`;
   }
@@ -47,15 +50,17 @@ export function buildPublishTaskPrompt(
   if (task.tags?.length) extras.push(`- 指定话题：${task.tags.join('、')}`);
   if (task.summary) extras.push(`- 指定摘要：${task.summary}`);
   if (task.cover) extras.push(`- 指定封面：${task.cover}`);
-  const resultPath = join(resultsDir, `${task.task_id}.json`);
-  const titleSource = task.file_path?.toLowerCase().endsWith('.docx')
-    ? '原稿是 Word；正文 HTML/纯文本从该 Word 转换得到，线上标题从 Word 正文首段提取。'
-    : '如请求附有 Word 原稿，线上标题从 Word 正文首段提取；没有 Word 原稿时从清理后的任务登记标题取值。';
-  const source = task.content_html.trim()
-    ? `${titleSource}\n\n已整理的 HTML 正文（保留原稿结构）：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；从 HTML 提取。'}`
-    : task.file_path
-      ? `读取原始稿件文件：${task.file_path}\n先加载 office 技能。PDF 用 office_render 阅读页面文字和排版。无法由上传转换器处理的 Word/DOC 先用 office_convert 转成 txt 读取正文，再用 office_render 核对版式。不要在浏览器里打开本地文件。`
-      : `HTML 正文：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；按渠道要求从 HTML 提取。'}`;
+  let titleSource =
+    '如请求附有 Word 原稿，线上标题从 Word 正文首段提取；没有 Word 原稿时从清理后的任务登记标题取值。';
+  if (manuscriptName.toLowerCase().endsWith('.docx')) {
+    titleSource = `原稿是 Word，文件在当前工作目录的 ${manuscriptName}。正文 HTML/纯文本从该 Word 转换得到，线上标题从 Word 正文首段提取。`;
+  }
+  let source = `HTML 正文：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；按渠道要求从 HTML 提取。'}`;
+  if (task.content_html.trim()) {
+    source = `${titleSource}\n\n已整理的 HTML 正文（保留原稿结构）：\n\n${task.content_html}\n\n纯文本正文：\n\n${task.content_text || '未提供；从 HTML 提取。'}`;
+  } else if (manuscriptName) {
+    source = `读取当前工作目录的 ${manuscriptName}。先加载 office 技能。PDF 用 office_render 阅读页面文字和排版。无法由上传转换器处理的 Word/DOC 先用 office_convert 转成 txt 读取正文，再用 office_render 核对版式。不要在浏览器里打开本地文件。`;
+  }
 
   return `# 渠道内容任务
 
@@ -94,7 +99,7 @@ ${source}
 
 ## 全渠道统一结果协议
 
-只写一个合法 JSON 对象到 \`${resultPath}\`，不加 Markdown、不加其他字段：
+只写一个合法 JSON 对象到当前工作目录的 \`${resultPath}\`，不加 Markdown、不加其他字段。只读写当前工作目录里的文件。
 
 \`{"url":null,"status":"failed","error_message":"具体原因","remaining_quota":null}\`
 
@@ -109,6 +114,6 @@ ${source}
 - 正式标题只保留真实文章标题，删除前缀/后缀里的内测、日期、批次、客户交付等内部标记；摘要按渠道字数限制整理成完整、通顺的摘要，不得直接截断句子或硬切字符。
 - 封面能跳过时优先跳过。平台强制封面时先选页面已有素材；没有合适素材时才制作简单 SVG 图形封面并按页面要求上传。
 - 不写 Cookie、密码、验证码、手机号或二维码认证内容。
-- 截图、页面快照和控制台日志只写当前工作目录，不要在服务根目录新建文件。
+- 截图、页面快照和控制台日志只写当前工作目录下的 browser/，不要写到结果文件旁边，也不要在服务根目录新建文件。
 `;
 }

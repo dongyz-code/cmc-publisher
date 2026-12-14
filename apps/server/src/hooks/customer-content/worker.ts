@@ -110,6 +110,13 @@ export async function runClaimedTask(
   };
   let completedResult: TaskResult | undefined;
   let taskAttemptId: string | undefined;
+  let heldAccountId: string | null = null;
+  const releaseHeldBrowser = async () => {
+    if (!heldAccountId) return;
+    const accountId = heldAccountId;
+    heldAccountId = null;
+    await releaseBrowserFor(accountId);
+  };
   try {
     while (account) {
       if (account.login_status !== 'ready') {
@@ -139,8 +146,9 @@ export async function runClaimedTask(
         return;
       }
 
-      // 执行期间先保留现场；只有成功关闭浏览器才解除，失败不阻塞其他账号。
+      // 执行前占用账号。打开失败、执行失败和正常结束都关闭浏览器并解除占用。
       await store.holdAccountBrowser(account.account_id);
+      heldAccountId = account.account_id;
       const { endpoint } = await ensureBrowser(
         store,
         account.account_id,
@@ -182,19 +190,18 @@ export async function runClaimedTask(
       ) {
         await store.markQuotaBlocked(account.account_id);
         if (taskAttemptId) await store.cancelTaskAttempt(taskAttemptId);
+        await releaseHeldBrowser();
         await store.requeueTask(task.task_id);
         return;
       }
 
       if (await holdAfterResult(store, account.account_id, result)) {
-        await releaseBrowserFor(account.account_id);
+        await releaseHeldBrowser();
         account = await nextLoggedInAccount(account);
         continue;
       }
-      if (result.status === 'success' || result.status === 'reviewing') {
-        // 先释放浏览器再结束任务，避免队列提前选中同账号而关闭下一篇的窗口。
-        await releaseBrowserFor(account.account_id);
-      }
+      // 先关浏览器再结束任务，避免队列选中同账号时关掉下一篇的窗口。
+      await releaseHeldBrowser();
       await store.finish(task.task_id, result);
       return;
     }
@@ -202,6 +209,7 @@ export async function runClaimedTask(
     const errorMessage =
       error instanceof Error ? error.message : '发布执行失败';
     console.error('publish failed', task.task_id, errorMessage);
+    await releaseHeldBrowser();
     await store.finish(
       task.task_id,
       completedResult ?? {

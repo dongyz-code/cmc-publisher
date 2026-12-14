@@ -34,6 +34,10 @@ test('shared publishing prompt separates manuscript title from heading hierarchy
   assert.match(prompt, /不得用小标题替代 onlineTitle/u);
   assert.doesNotMatch(prompt, /查重/u);
   assert.match(prompt, /AI 依据稿件生成/u);
+  assert.match(prompt, /当前工作目录的 `result\.json`/u);
+  assert.match(prompt, /只读写当前工作目录/u);
+  assert.doesNotMatch(prompt, /apps\/server\/results/u);
+  assert.match(prompt, /browser\//u);
   assert.match(prompt, /Markdown 加粗标记 \*\*/u);
   assert.match(prompt, /空行\/空段落/u);
   assert.match(channel.publish, /正文含图片时沿用正文自带图片/u);

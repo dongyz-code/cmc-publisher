@@ -14,14 +14,13 @@ import {
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import {
-  browserArtifactDir,
+  harnessRunDir,
   datedTempDir,
   dshBin,
   dshHome,
   patchesDir,
-  resultsDir,
   rootDir,
-  tasksDir,
+  stageManuscript,
 } from '@/configs/dirs.js';
 import { ApiError } from '@/configs/error.js';
 import { harnessEnv, harnessModelPatch } from '@/configs/harness.js';
@@ -36,14 +35,6 @@ import {
 import type { ChildProcess } from 'node:child_process';
 import type { PublishTaskInfo } from '@repo/types';
 import type { TaskResult } from '@/store/tasks.js';
-
-export function taskFile(taskId: string) {
-  return join(tasksDir, `${taskId}.md`);
-}
-
-export function resultFile(taskId: string) {
-  return join(resultsDir, `${taskId}.json`);
-}
 
 const ENDPOINT_PATTERN = /^http:\/\/127\.0\.0\.1:\d+$/;
 
@@ -71,10 +62,17 @@ export function writeAttachPatch(
   endpoint: string,
   provider?: { name: string; config: Record<string, unknown> },
   reasoningEffort?: 'off' | 'low',
+  artifactDir?: string,
 ) {
   if (!ENDPOINT_PATTERN.test(endpoint)) throw new Error('账号浏览器地址无效');
   mkdirSync(patchesDir, { recursive: true });
   const file = join(patchesDir, `${taskId}.cordis.yml`);
+  const config: Record<string, unknown> = {
+    mode: 'attach',
+    endpoint,
+    toolCallTimeoutMs: 30_000,
+  };
+  if (artifactDir) config.outputDir = artifactDir;
   writeFileSync(
     file,
     JSON.stringify(
@@ -85,7 +83,7 @@ export function writeAttachPatch(
             { name: '@deepseek-ai/dsh-browser-use' },
             provider ?? {
               name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp',
-              config: { mode: 'attach', endpoint, toolCallTimeoutMs: 30_000 },
+              config,
             },
           ],
         },
@@ -107,13 +105,22 @@ export function writeModelPatch(taskId: string) {
 }
 
 export function writeTaskFile(
+  workspace: string,
   task: PublishTaskInfo,
   expectedIdentity?: string | null,
 ) {
-  mkdirSync(tasksDir, { recursive: true });
+  let manuscriptName = '';
+  if (task.file_path) {
+    manuscriptName = stageManuscript(workspace, task.file_path);
+  }
   writeFileSync(
-    taskFile(task.task_id),
-    buildPublishTaskPrompt(task, expectedIdentity),
+    join(workspace, 'task.md'),
+    buildPublishTaskPrompt(
+      task,
+      expectedIdentity,
+      'result.json',
+      manuscriptName,
+    ),
     'utf8',
   );
 }
@@ -166,10 +173,6 @@ export function parseResultText(raw: string): TaskResult {
     error_message: data.error_message,
     remaining_quota: data.remaining_quota,
   };
-}
-
-export function readResultFile(taskId: string): TaskResult {
-  return parseResultText(readFileSync(resultFile(taskId), 'utf8'));
 }
 
 function tail(text: string) {
@@ -500,6 +503,8 @@ export function spawnHarness(
     /** 超时后写给调用方的原因。登录核对沿用默认文案。 */
     timeoutMessage?: string;
     reasoningEffort?: 'off' | 'low';
+    /** 截图和页面快照目录，必须位于 workspace 内。 */
+    artifactDir?: string;
     signal?: AbortSignal;
   } = {},
 ) {
@@ -525,6 +530,7 @@ export function spawnHarness(
         endpoint,
         options.provider,
         options.reasoningEffort,
+        options.artifactDir,
       );
   const cleanup = () => {
     rmSync(patch, { force: true });
@@ -783,21 +789,22 @@ export function runPublishTask(
   endpoint: string,
   expectedIdentity?: string | null,
 ): Promise<TaskResult> {
-  writeTaskFile(task, expectedIdentity);
-  mkdirSync(resultsDir, { recursive: true });
-  rmSync(resultFile(task.task_id), { force: true });
-  const taskPath = taskFile(task.task_id);
-  const resultPath = resultFile(task.task_id);
-  const workspace = browserArtifactDir(task.task_id);
-  const prompt = `读取 ${taskPath}，严格遵守文档中的全渠道固定执行步骤、该渠道专属步骤和唯一结果协议，在当前账号浏览器执行本任务。任务文件规定唯一结果文件为 ${resultPath}。截图只写当前工作目录。完成或停止后立即结束，不得复用旧结果。`;
+  const workspace = harnessRunDir(task.task_id);
+  const resultPath = join(workspace, 'result.json');
+  const artifactDir = join(workspace, 'browser');
+  rmSync(resultPath, { force: true });
+  writeTaskFile(workspace, task, expectedIdentity);
+  const prompt = `读取当前工作目录的 task.md，严格遵守文档中的全渠道固定执行步骤、该渠道专属步骤和唯一结果协议，在当前账号浏览器执行本任务。唯一结果文件是当前工作目录的 result.json。截图、页面快照和控制台日志只写当前工作目录的 browser/。只读写当前工作目录里的文件。完成或停止后立即结束，不得复用旧结果。`;
 
   return spawnHarness(task.task_id, endpoint, prompt, {
     workspace,
+    artifactDir,
     reasoningEffort: task.review_only ? 'off' : undefined,
     timeoutMessage: '发布执行超时，提交状态不确定，需人工核对；不要重试',
   }).then(({ code, detail }) => {
     try {
-      return readResultFile(task.task_id);
+      const raw = readFileSync(resultPath, 'utf8');
+      return parseResultText(raw);
     } catch {
       return {
         status: 'failed' as const,

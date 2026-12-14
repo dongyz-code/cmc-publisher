@@ -6,7 +6,7 @@ import {
   releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
-import { beijingDay, isOwnedSite } from '@/store/tasks.js';
+import { beijingDay, beijingHour, isOwnedSite } from '@/store/tasks.js';
 
 import type { PublishAccount } from '@repo/types';
 import type { LoginHarnessRequest } from '@/hooks/customer-content/harness/run-task.js';
@@ -20,8 +20,7 @@ const ROUND_DELAY_MS = 15_000;
 const POLL_MS = 2_000;
 
 export function dueLoginKeepalive(now: Date, lastDay: string) {
-  const hour = new Date(now.getTime() + 8 * 3_600_000).getUTCHours();
-  if (hour !== 1) return '';
+  if (beijingHour(now) !== 1) return '';
   const day = beijingDay(now);
   if (lastDay === day) return '';
   return day;

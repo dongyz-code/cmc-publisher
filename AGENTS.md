@@ -9,7 +9,7 @@ CMC-AI 的客户内容发布服务。稿件发到渠道账号；页面、总表�
 - 渠道规则写在 `hooks/customer-content/channels/`，随任务文件交给浏览器执行。
 - 路由按 agent01：`router/routes-one` 汇总，`router/register` 挂载。`/api/auth/login` 和 `/api/auth/logout` 以外的 `/api` 要带登录 cookie，或第三方的 `Authorization: Basic base64(app-id:app-secret)`。应用写在 `authorization.apps`。
 - 系统配置读 `packages/configs` 的 `getSysConf()`。库只用 PostgreSQL。
-- `apps/server/AGENTS.md` 是浏览器执行时的站立规则。任务写在 `apps/server/tasks/`，结果写在 `apps/server/results/`。截图和其他临时文件写在 `apps/server/static/temp/`。
+- `apps/server/AGENTS.md` 是浏览器执行时的站立规则。一次执行的工作目录是 `apps/server/static/temp/<日期>/run/<任务ID>/`。任务说明 `task.md`、原稿副本 `source.*`、结果 `result.json` 和截图 `browser/` 都在这个目录里，Harness 只读写这里。
 
 ## 登录
 
