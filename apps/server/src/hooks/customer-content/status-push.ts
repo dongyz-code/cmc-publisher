@@ -1,4 +1,4 @@
-import { reTryFunc } from '@m170/utils/node';
+import { axios, reTryFunc } from '@m170/utils/node';
 import { ROOT } from '@/configs/env.js';
 
 import type { PublishTaskInfo } from '@repo/types';
@@ -43,7 +43,7 @@ export function statusPushConfig(
     'app-secret'?: string;
   } | null | undefined = ROOT.cmc,
 ): StatusPushConfig | null {
-  const baseUrl = source?.baseUrl?.trim().replace(/\/+$/u, '') ?? '';
+  const baseUrl = source?.baseUrl?.trim() ?? '';
   const appId = source?.['app-id']?.trim() ?? '';
   const appSecret = source?.['app-secret']?.trim() ?? '';
   if (!baseUrl || !appId || !appSecret) return null;
@@ -83,35 +83,51 @@ function dropReason(body: PushResponse) {
   return 'invalid response';
 }
 
-async function readPushResponse(response: Response): Promise<PushResponse> {
-  const raw = await response.text();
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw) as PushResponse;
-  } catch {
-    return {};
-  }
+export function statusCallbackUrl(baseUrl: string) {
+  return axios.getUri({ baseURL: baseUrl, url: PATH });
 }
+
+function asPushResponse(data: unknown): PushResponse {
+  if (!data) return {};
+  if (typeof data === 'string') {
+    try {
+      return JSON.parse(data) as PushResponse;
+    } catch {
+      return {};
+    }
+  }
+  if (typeof data === 'object') return data as PushResponse;
+  return {};
+}
+
+type StatusPost = (
+  url: string,
+  data: StatusPushBody,
+  config: {
+    baseURL: string;
+    timeout: number;
+    headers: { Authorization: string };
+    validateStatus: () => boolean;
+  },
+) => Promise<{ status: number; data: unknown }>;
 
 async function postCallback(
   task: PublishTaskInfo,
   config: StatusPushConfig,
-  request: typeof fetch,
+  request: StatusPost,
 ): Promise<string | undefined> {
   const payload = statusPushBody(task);
   const authorization = `Basic ${Buffer.from(`${config.appId}:${config.appSecret}`).toString('base64')}`;
-  const response = await request(`${config.baseUrl}${PATH}`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization,
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+  const response = await request(PATH, payload, {
+    baseURL: config.baseUrl,
+    timeout: TIMEOUT_MS,
+    headers: { Authorization: authorization },
+    validateStatus: () => true,
   });
-  let body = await readPushResponse(response);
+  let body = asPushResponse(response.data);
   if (response.status === 401) {
-    body = { error: { code: 401, msg: body.error?.msg || '身份认证失败' } };
+    const message = body.error?.msg || '身份认证失败';
+    body = { error: { code: 401, msg: message } };
   }
   const result = classify(body);
   if (result === 'ok') return undefined;
@@ -124,7 +140,7 @@ export async function pushPublishStatus(
   task: PublishTaskInfo,
   options: {
     config?: StatusPushConfig | null;
-    fetch?: typeof fetch;
+    post?: StatusPost;
     log?: (message: string) => void;
   } = {},
 ) {
@@ -137,7 +153,7 @@ export async function pushPublishStatus(
     }
     return;
   }
-  const request = options.fetch ?? fetch;
+  const request = options.post ?? axios.post;
   const postCallbackRetry = reTryFunc(postCallback, {
     label: 'publish status push',
     count: RETRY_COUNT,

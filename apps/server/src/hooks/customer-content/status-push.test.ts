@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pushPublishStatus, statusPushBody, statusPushConfig } from './status-push.js';
+import {
+  pushPublishStatus,
+  statusCallbackUrl,
+  statusPushBody,
+  statusPushConfig,
+} from './status-push.js';
 
 import type { PublishTaskInfo } from '@repo/types';
 
@@ -50,14 +55,21 @@ test('status push body keeps the callback fields and drops the article', () => {
   assert.equal('cover' in body, false);
 });
 
+test('axios joins the callback url with or without a trailing slash', () => {
+  const path = '/api/interface/publish-status-callback';
+  assert.equal(statusCallbackUrl('http://cmc.test'), `http://cmc.test${path}`);
+  assert.equal(statusCallbackUrl('http://cmc.test/'), `http://cmc.test${path}`);
+  assert.equal(statusCallbackUrl('http://cmc.test///'), `http://cmc.test${path}`);
+});
+
 test('missing callback config skips the request', async () => {
   assert.equal(statusPushConfig({}), null);
   let called = 0;
   await pushPublishStatus(task(), {
     config: null,
-    fetch: async () => {
+    post: async () => {
       called += 1;
-      return new Response('{}');
+      return { status: 200, data: {} };
     },
     log: () => undefined,
   });
@@ -66,22 +78,20 @@ test('missing callback config skips the request', async () => {
 
 test('accepted false and parameter errors are not retried', async () => {
   const responses = [
-    JSON.stringify({ data: { accepted: false } }),
-    JSON.stringify({ error: { code: 500, msg: '参数异常' } }),
-    JSON.stringify({ error: { code: 500, msg: '发布任务关联不一致' } }),
+    { data: { accepted: false } },
+    { error: { code: 500, msg: '参数异常' } },
+    { error: { code: 500, msg: '发布任务关联不一致' } },
   ];
-  for (const raw of responses) {
+  for (const data of responses) {
     let called = 0;
     await pushPublishStatus(task(), {
       config,
-      fetch: async (_url, init) => {
+      post: async (url, payload) => {
         called += 1;
-        const payload = JSON.parse(String(init?.body));
+        assert.equal(url, '/api/interface/publish-status-callback');
         assert.equal(payload.submit, true);
         assert.equal('content_html' in payload, false);
-        return new Response(raw, {
-          headers: { 'content-type': 'application/json' },
-        });
+        return { status: 200, data };
       },
       log: () => undefined,
     });
@@ -93,12 +103,12 @@ test('auth and network failures retry up to the limit', async () => {
   let authCalls = 0;
   await pushPublishStatus(task(), {
     config,
-    fetch: async () => {
+    post: async () => {
       authCalls += 1;
-      return new Response(JSON.stringify({ error: { code: 401, msg: '身份认证失败' } }), {
+      return {
         status: 401,
-        headers: { 'content-type': 'application/json' },
-      });
+        data: { error: { code: 401, msg: '身份认证失败' } },
+      };
     },
     log: () => undefined,
   });
@@ -107,7 +117,7 @@ test('auth and network failures retry up to the limit', async () => {
   let networkCalls = 0;
   await pushPublishStatus(task(), {
     config,
-    fetch: async () => {
+    post: async () => {
       networkCalls += 1;
       throw new Error('connect ECONNREFUSED');
     },
@@ -120,17 +130,17 @@ test('an accepted push is sent once with basic auth', async () => {
   let called = 0;
   await pushPublishStatus(task({ status: 'success', submit: false }), {
     config,
-    fetch: async (url, init) => {
+    post: async (url, payload, init) => {
       called += 1;
-      assert.equal(url, 'http://cmc.test/api/interface/publish-status-callback');
+      assert.equal(url, '/api/interface/publish-status-callback');
+      assert.equal(init.baseURL, 'http://cmc.test');
       assert.equal(
-        init?.headers && (init.headers as Record<string, string>).authorization,
+        init.headers.Authorization,
         `Basic ${Buffer.from('publisher:secret').toString('base64')}`,
       );
-      const payload = JSON.parse(String(init?.body));
       assert.equal(payload.status, 'success');
       assert.equal(payload.submit, false);
-      return new Response(JSON.stringify({ data: { accepted: true } }));
+      return { status: 200, data: { data: { accepted: true } } };
     },
     log: () => undefined,
   });
