@@ -3,7 +3,7 @@ import { getChannelPrompt } from './index.js';
 import type { PublishTaskInfo } from '@repo/types';
 import type { ChannelPrompt } from './type.js';
 
-const onlineTitleRules = `线上发文标题必须由 AI 依据稿件生成并统一保存为本任务的 onlineTitle：优先读取原始 Word 正文首段；没有 Word 文件时取正文首个非空段落；没有正文段落时才以任务登记标题为来源。只做规范清理，不改写或概括真实标题：移除“发布平台：”及其字段值、栏目署名/栏目名、日期批次和【】/[]内部标记，清理首尾连接符和多余空格。保留疾病名、药品名、剂量、否定词和标题原有语义；不得从后续 H1/H2/H3 正文标题另造线上标题。任务登记标题继续保留上游提供的登记内容（包括内测标记），onlineTitle 仅用于平台标题和后台回查。同一任务内各处使用完全相同的 onlineTitle；清理后为空或存在无法判断的署名/标题边界时停止并说明原因。`;
+export const onlineTitleRules = `线上发文标题必须由 AI 依据稿件生成并统一保存为本任务的 onlineTitle：优先读取原始 Word 正文首段；没有 Word 文件时取正文首个非空段落；没有正文段落时才以任务登记标题为来源。只做规范清理，不改写或概括真实标题：移除“发布平台：”及其字段值、栏目署名/栏目名、日期批次和【】/[]内部标记，清理首尾连接符和多余空格。保留疾病名、药品名、剂量、否定词和标题原有语义；不得从后续 H1/H2/H3 正文标题另造线上标题。任务登记标题继续保留上游提供的登记内容（包括内测标记），onlineTitle 仅用于平台标题和后台回查。同一任务内各处使用完全相同的 onlineTitle；清理后为空或存在无法判断的署名/标题边界时停止并说明原因。`;
 
 export function publishMode(task: PublishTaskInfo, channel: ChannelPrompt) {
   if (channel.publishMode === 'disabled') return 'disabled' as const;

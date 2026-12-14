@@ -5,6 +5,7 @@ import { dataDir, harnessRunDir, stageManuscript } from '@/configs/dirs.js';
 import { taskTimeoutMs } from '@/configs/static.js';
 import { LOGIN_REQUIRED } from '@/hooks/channel-login/phrase.js';
 import { spawnHarness } from '@/hooks/customer-content/harness/run-task.js';
+import { onlineTitleRules } from '@/hooks/customer-content/channels/prompt.js';
 
 import type { PublishAccount, PublishTaskInfo } from '@repo/types';
 import type { TaskResult, TaskStore } from '@/store/tasks.js';
@@ -81,17 +82,35 @@ export function wikiContent(
     .join('');
 }
 
-function parseWikiChoice(raw: string) {
+function parseChoiceJson(raw: string) {
   const text = raw
     .trim()
     .replace(/^```(?:json)?\s*/u, '')
     .replace(/\s*```$/u, '');
-  let data: { diseases?: unknown; content_html?: unknown };
   try {
-    data = JSON.parse(text) as { diseases?: unknown; content_html?: unknown };
+    return JSON.parse(text) as {
+      title?: unknown;
+      diseases?: unknown;
+      content_html?: unknown;
+    };
   } catch {
     throw new Error('稿件选择不是合法 JSON');
   }
+}
+
+function parseOwnedTitle(data: { title?: unknown }) {
+  if (
+    typeof data.title !== 'string' ||
+    !data.title.trim() ||
+    data.title.includes('...')
+  ) {
+    throw new Error('未能从稿件确定线上标题');
+  }
+  return data.title.trim();
+}
+
+function parseWikiChoice(raw: string) {
+  const data = parseChoiceJson(raw);
   if (
     !Array.isArray(data.diseases) ||
     data.diseases.some(
@@ -106,6 +125,7 @@ function parseWikiChoice(raw: string) {
   if (contentHtml.includes('...'))
     throw new Error('稿件正文被省略，不是合法 JSON');
   return {
+    title: parseOwnedTitle(data),
     diseases: (data.diseases as string[]).map((item) => item.trim()),
     content_html: contentHtml,
   };
@@ -134,27 +154,57 @@ function manuscriptDiseaseNames(task: PublishTaskInfo, diseases: Disease[]) {
   return [...new Set(matched)];
 }
 
-/** 上游只给标题、品牌、HTML 或原始稿件。疾病和缺的正文由与其他渠道相同的 Harness 读稿后确定。 */
+/** 已有正文时只请 AI 整理线上标题，疾病仍按正文匹配。 */
+async function readOwnedTitle(
+  task: PublishTaskInfo,
+  deps: SitePublishDeps,
+  workspace: string,
+) {
+  const choicePath = join(workspace, 'choice.json');
+  rmSync(choicePath, { force: true });
+  const prompt = `${onlineTitleRules}
+登记标题：${task.title}
+品牌：${task.brand || '未指定'}
+HTML 正文：
+${task.content_html}
+
+纯文本正文：
+${task.content_text}
+不要操作已经打开的后台页面，不要在页面里保存或发布。
+只把一个合法 JSON 对象写到当前工作目录的 choice.json，只有 title 一个键。title 是整理后的 onlineTitle。不要 Markdown，不要省略号。
+{"title":"原稿标题"}
+写完后立即结束。`;
+  const result = await (deps.runHarness ?? spawnHarness)(
+    `wiki-${task.task_id}`,
+    '',
+    prompt,
+    {
+      workspace,
+      textOnly: true,
+      timeoutMs: taskTimeoutMs,
+      timeoutMessage: '读稿超时，请重试',
+    },
+  );
+  let raw = '';
+  try {
+    raw = readFileSync(choicePath, 'utf8');
+  } catch {
+    throw new Error(result.detail || '未能从稿件确定线上标题');
+  }
+  return parseOwnedTitle(parseChoiceJson(raw));
+}
+
+/** 上游只给标题、品牌、HTML 或原始稿件。疾病、线上标题和缺的正文由与其他渠道相同的规则读稿后确定。 */
 async function chooseFromManuscript(
   task: PublishTaskInfo,
   diseases: Disease[],
   deps: SitePublishDeps,
 ) {
-  if (
-    !task.file_path &&
-    (task.content_html.trim() || task.content_text.trim())
-  ) {
-    return {
-      diseases: manuscriptDiseaseNames(task, diseases),
-      content_html: '',
-    };
-  }
-
   // 缓存只包含稿件整理结果，不包含认证信息；任务、稿件或疾病库变化时失效。
   const cacheDir = join(dataDir, 'prepared');
   const cachePath = join(cacheDir, `wiki-${task.task_id}.json`);
   const fingerprint = createHash('sha256')
-    .update('wiki-headings-v1')
+    .update('wiki-title-v1')
     .update(
       JSON.stringify([
         task.title,
@@ -180,6 +230,22 @@ async function chooseFromManuscript(
     // 缓存缺失、损坏或不再匹配时重新读稿。
   }
   const workspace = harnessRunDir(`wiki-${task.task_id}`);
+  if (
+    !task.file_path &&
+    (task.content_html.trim() || task.content_text.trim())
+  ) {
+    const names = manuscriptDiseaseNames(task, diseases);
+    if (!names.length) throw new Error('未能从稿件确定关联疾病');
+    const title = await readOwnedTitle(task, deps, workspace);
+    const choice = { title, diseases: names, content_html: '' };
+    try {
+      mkdirSync(cacheDir, { recursive: true });
+      writeFileSync(cachePath, JSON.stringify({ fingerprint, choice }), 'utf8');
+    } catch {
+      console.error('cache prepared manuscript failed', task.task_id);
+    }
+    return choice;
+  }
   const choicePath = join(workspace, 'choice.json');
   rmSync(choicePath, { force: true });
   writeFileSync(
@@ -197,14 +263,15 @@ async function chooseFromManuscript(
   }
   const needHtml = Boolean(task.file_path) && !task.content_html.trim();
   const fields = needHtml
-    ? 'JSON 只有 diseases 和 content_html 两个键。content_html 保留原稿正文的标题层级和排版：原稿中的标题使用对应层级的 h1-h6，普通段落使用 p；保留加粗、斜体、列表和表格等原有结构，文字照录。'
-    : 'JSON 只有 diseases 一个键，不要写 content_html。';
+    ? 'JSON 有 title、diseases、content_html 三个键。title 是整理后的 onlineTitle。content_html 保留原稿正文的标题层级和排版：原稿中的标题使用对应层级的 h1-h6，普通段落使用 p；保留加粗、斜体、列表和表格等原有结构，文字照录。'
+    : 'JSON 有 title 和 diseases 两个键。title 是整理后的 onlineTitle。不要写 content_html。';
   const sample = needHtml
-    ? '{"diseases":["失眠"],"content_html":"<h2>原稿小标题</h2><p>原稿第一段。</p><h3>原稿下级标题</h3><p>原稿第二段。</p>"}'
-    : '{"diseases":["失眠"]}';
+    ? '{"title":"原稿标题","diseases":["失眠"],"content_html":"<h2>原稿小标题</h2><p>原稿第一段。</p><h3>原稿下级标题</h3><p>原稿第二段。</p>"}'
+    : '{"title":"原稿标题","diseases":["失眠"]}';
   const prompt = `这篇稿与发布到其他渠道时是同一份原始文件。先加载 office 技能。PDF 用 office_render 阅读每一页的文字和排版。Word 用 office_convert 转成 txt 后按段落读取，再用 office_render 核对原稿的标题层级和排版，不能只依据纯文本抹平标题样式。不要在浏览器里打开本地文件，不要用命令行抽取，不要搜索网页，不要读发布服务的源码。
+${onlineTitleRules}
 疾病库在当前目录的 diseases.txt，每行一个名称。${source}
-标题：${task.title}
+登记标题：${task.title}
 品牌：${task.brand || '未指定'}
 只选择原稿正文里写出的疾病库名称，可以多选。原稿没有写出的名称不要选，不要根据标题或正文推测。
 不要操作已经打开的后台页面，不要在页面里保存或发布。
@@ -404,8 +471,6 @@ export async function publishOwnedSite(
     if (!loginUrl || !username || !password) return failed(LOGIN_REQUIRED);
     const origin = siteApiOrigin(loginUrl);
     const token = await login(deps, origin, username, password);
-    const existing = await listExact(deps, origin, token, task.title);
-
     const diseases = await postJson<{ picklist?: { disease?: Disease[] } }>(
       deps,
       origin,
@@ -416,6 +481,8 @@ export async function publishOwnedSite(
     );
     const library = diseases.picklist?.disease ?? [];
     const chosen = await chooseFromManuscript(task, library, deps);
+    const title = chosen.title;
+    const existing = await listExact(deps, origin, token, title);
     const content =
       task.content_html.trim() || chosen.content_html || wikiContent(task);
     const diseaseIds = wikiDiseaseIds(chosen.diseases, library);
@@ -426,7 +493,7 @@ export async function publishOwnedSite(
       '/api/science/wiki/options',
       {
         add: {
-          title: task.title,
+          title,
           notes: '',
           channel: COLUMN,
           diseases: diseaseIds,
@@ -438,7 +505,7 @@ export async function publishOwnedSite(
       token,
     );
 
-    const created = (await listExact(deps, origin, token, task.title)).filter(
+    const created = (await listExact(deps, origin, token, title)).filter(
       (item) => !existing.some((before) => before.id === item.id),
     );
     if (created.length !== 1 || !created[0].id)
@@ -493,7 +560,20 @@ export async function reviewOwnedSite(
     if (!loginUrl || !username || !password) throw new Error(LOGIN_REQUIRED);
     const origin = siteApiOrigin(loginUrl);
     const token = await login(deps, origin, username, password);
-    const rows = await listExact(deps, origin, token, task.title);
+    const diseases = await postJson<{ picklist?: { disease?: Disease[] } }>(
+      deps,
+      origin,
+      '/api/science/disease/options',
+      { picklist: ['disease'] },
+      token,
+      true,
+    );
+    const chosen = await chooseFromManuscript(
+      task,
+      diseases.picklist?.disease ?? [],
+      deps,
+    );
+    const rows = await listExact(deps, origin, token, chosen.title);
     if (rows.length !== 1 || !rows[0]?.id) {
       return {
         status: 'reviewing',

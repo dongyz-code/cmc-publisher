@@ -47,7 +47,7 @@ function fixture(t: TestContext) {
       if (path.endsWith('/wiki/list'))
         return Response.json({
           data: {
-            list: created ? [{ id: 'article-1', title: task.title }] : [],
+            list: created ? [{ id: 'article-1', title: body.keyword }] : [],
           },
         });
       if (path.endsWith('/disease/options'))
@@ -82,6 +82,7 @@ function fixture(t: TestContext) {
       writeFileSync(
         join(workspace, 'choice.json'),
         JSON.stringify({
+          title: task.title,
           diseases: ['失眠'],
           content_html: preparedHtml,
         }),
@@ -125,14 +126,18 @@ test('owned-site API preserves headings and formatting and returns seven links f
   );
   assert.equal(f.calls.filter((call) => call.body.add).length, 1);
   assert.equal(f.calls.filter((call) => call.body.publish).length, 1);
-  assert.equal(f.harnessCalls(), 0);
+  assert.equal(
+    f.calls.find((call) => call.body.add)?.body.add.title,
+    f.task.title,
+  );
+  assert.equal(f.harnessCalls(), 1);
   assert.deepEqual(
     f.calls.find((call) => call.body.add)?.body.add.diseases,
     ['disease-1'],
   );
 });
 
-test('HTML manuscript matches the longest disease name and skips the read Harness', async (t) => {
+test('HTML manuscript matches the longest disease name and asks AI only for the title', async (t) => {
   const f = fixture(t);
   f.task.content_html = '<h2>2型糖尿病</h2><p>规范治疗方式</p>';
   f.task.title = '疾病治疗';
@@ -141,7 +146,32 @@ test('HTML manuscript matches the longest disease name and skips the read Harnes
     f.calls.find((call) => call.body.add)?.body.add.diseases,
     ['disease-3'],
   );
-  assert.equal(f.harnessCalls(), 0);
+  assert.equal(f.harnessCalls(), 1);
+});
+
+test('owned-site title uses the AI online title instead of the registered title', async (t) => {
+  const f = fixture(t);
+  f.task.title = '【图文内测】发布平台：头条 真实标题';
+  f.deps.runHarness = async (_id, _endpoint, prompt, options) => {
+    assert.match(prompt, /线上发文标题必须由 AI/);
+    assert.match(prompt, /【】\/\[\]内部标记/);
+    const workspace = options!.workspace!;
+    writeFileSync(
+      join(workspace, 'choice.json'),
+      JSON.stringify({ title: '真实标题' }),
+    );
+    return { code: 0, detail: '', answer: '', workspace };
+  };
+  const result = await f.run();
+  assert.equal(result.status, 'reviewing');
+  assert.equal(
+    f.calls.find((call) => call.body.add)?.body.add.title,
+    '真实标题',
+  );
+  assert.equal(
+    f.calls.find((call) => call.body.keyword)?.body.keyword,
+    '真实标题',
+  );
 });
 
 test('draft-only task saves through API without publishing', async (t) => {
@@ -210,7 +240,8 @@ test('malformed article list stops before writing', async (t) => {
       ? Response.json({ data: {} })
       : fetch(url, init);
   assert.match((await f.run()).error_message!, /列表返回格式无效/);
-  assert.equal(f.harnessCalls(), 0);
+  assert.equal(f.harnessCalls(), 1);
+  assert.equal(f.calls.filter((call) => call.body.add).length, 0);
 });
 
 test('uncertain save never retries the mutation or proceeds to publication', async (t) => {
