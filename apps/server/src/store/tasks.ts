@@ -4,6 +4,7 @@ import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
 import { prefixMap } from '@/configs/utils.js';
 import { migrateDatabase } from '@/database/index.js';
+import { pushPublishStatus } from '@/hooks/customer-content/status-push.js';
 
 import type { PoolConfigCustom } from '@m170/sql';
 import type {
@@ -381,6 +382,18 @@ export class TaskStore {
 
   private query<T>(sql: string, params: unknown[] = []) {
     return this.db.query<T>(sql, params);
+  }
+
+  /** 本地状态已经提交后再通知 CMC。推送失败不改变任务，也不挡住下一条。 */
+  private notify(task: PublishTaskInfo | undefined) {
+    if (!task) return;
+    void pushPublishStatus(task).catch((error) => {
+      console.error(
+        'publish status push failed',
+        task.task_id,
+        error instanceof Error ? error.message : 'unknown error',
+      );
+    });
   }
 
   // ─── 账号 ───────────────────────────────────────────────────────────────
@@ -1091,7 +1104,7 @@ export class TaskStore {
    * 返回 undefined 表示当前没有可发的任务。
    */
   async claimNext(): Promise<PublishTaskInfo | undefined> {
-    return this.db.transactions(async (query: Query) => {
+    const claimed = await this.db.transactions(async (query: Query) => {
       await query('SELECT pg_advisory_xact_lock(hashtext(?))', [
         `${TASK}:queue`,
       ]);
@@ -1114,12 +1127,14 @@ export class TaskStore {
       for (const task of tasks) {
         // 百家号：直接 claim，worker 立即标 failed
         if (task.channel === '百家号') {
-          await query(
+          const updated = await query<{ task_id: string }>(
             `UPDATE ${TASK}
              SET status = 'running', last_update_timestamp = ?
-             WHERE task_id = ? AND status = 'pending'`,
+             WHERE task_id = ? AND status = 'pending'
+             RETURNING task_id`,
             [now, task.task_id],
           );
+          if (!updated.length) continue;
           return toInfo({
             ...task,
             status: 'running',
@@ -1138,13 +1153,15 @@ export class TaskStore {
         const acct = accts[0];
         if (!acct) continue;
 
-        await query(
+        const updated = await query<{ task_id: string }>(
           `UPDATE ${TASK}
            SET status = 'running', account_id = ?, account_name = ?,
                last_update_timestamp = ?
-           WHERE task_id = ? AND status = 'pending'`,
+           WHERE task_id = ? AND status = 'pending'
+           RETURNING task_id`,
           [acct.account_id, acct.name, now, task.task_id],
         );
+        if (!updated.length) continue;
 
         return toInfo({
           ...task,
@@ -1157,6 +1174,8 @@ export class TaskStore {
 
       return undefined;
     });
+    this.notify(claimed);
+    return claimed;
   }
 
   async finish(taskId: string, result: TaskResult, now = new Date()) {
@@ -1164,12 +1183,13 @@ export class TaskStore {
     if (result.status === 'reviewing') {
       reviewAfter = after(now, 2, 'hour');
     }
-    await this.query(
+    const updated = await this.query<{ task_id: string }>(
       `UPDATE ${TASK}
        SET status = ?, url = ?, error_message = ?,
            review_after = ?,
            review_claimed_at = NULL, last_update_timestamp = ?
-       WHERE task_id = ? AND status = 'running'`,
+       WHERE task_id = ? AND status = 'running'
+       RETURNING task_id`,
       [
         result.status,
         result.url,
@@ -1179,6 +1199,7 @@ export class TaskStore {
         taskId,
       ],
     );
+    if (updated.length) this.notify(await this.get(taskId));
   }
 
   /** Claim one due review without making it eligible for the publish queue. */
@@ -1235,12 +1256,13 @@ export class TaskStore {
     if (result.status === 'reviewing') {
       reviewAfter = after(now, 4, 'hour');
     }
-    await this.query(
+    const updated = await this.query<{ task_id: string }>(
       `UPDATE ${TASK}
        SET status = ?, url = COALESCE(NULLIF(?, ''), url), error_message = ?,
            review_after = ?,
            review_claimed_at = NULL, last_update_timestamp = ?
-       WHERE task_id = ? AND status = 'reviewing'`,
+       WHERE task_id = ? AND status = 'reviewing'
+       RETURNING task_id`,
       [
         result.status,
         result.url,
@@ -1250,6 +1272,7 @@ export class TaskStore {
         taskId,
       ],
     );
+    if (updated.length) this.notify(await this.get(taskId));
   }
 
   async releaseReviewClaim(taskId: string, now = new Date()) {
@@ -1266,7 +1289,7 @@ export class TaskStore {
     taskId: string,
     now = new Date(),
   ): Promise<PublishTaskStatus | undefined> {
-    return this.db.transactions(async (query: Query) => {
+    const status = await this.db.transactions(async (query: Query) => {
       await query('SELECT pg_advisory_xact_lock(hashtext(?))', [
         `${TASK}:queue`,
       ]);
@@ -1276,17 +1299,20 @@ export class TaskStore {
       );
       const current = rows[0]?.status;
       if (!current || current !== 'failed') return current;
-      await query(
+      const updated = await query<{ task_id: string }>(
         `UPDATE ${TASK}
          SET status = 'pending', account_id = NULL, account_name = NULL,
              url = NULL, error_message = NULL, queued_at = ?,
              last_update_timestamp = ?,
              queue_order = (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM ${TASK} WHERE status = 'pending')
-         WHERE task_id = ? AND status = 'failed'`,
+         WHERE task_id = ? AND status = 'failed'
+         RETURNING task_id`,
         [now, now, taskId],
       );
-      return 'pending';
+      return updated.length ? 'pending' : current;
     });
+    if (status === 'pending') this.notify(await this.get(taskId));
+    return status;
   }
 
   /**
@@ -1299,7 +1325,7 @@ export class TaskStore {
     failedAccountId: string,
     now = new Date(),
   ): Promise<{ account_id: string; name: string } | undefined> {
-    return this.db.transactions(async (query: Query) => {
+    const outcome = await this.db.transactions(async (query: Query) => {
       await query(
         `UPDATE ${ACCOUNT}
          SET login_status = 'login_required', browser_hold = FALSE,
@@ -1314,34 +1340,40 @@ export class TaskStore {
       );
       const acct = accts[0];
       if (!acct) {
-        await query(
+        const updated = await query<{ task_id: string }>(
           `UPDATE ${TASK}
            SET status = 'pending', account_id = NULL, account_name = NULL,
                url = NULL, error_message = NULL, last_update_timestamp = ?
-           WHERE task_id = ? AND status = 'running'`,
+           WHERE task_id = ? AND status = 'running'
+           RETURNING task_id`,
           [now, taskId],
         );
-        return undefined;
+        return { account: undefined, updated: updated.length > 0 };
       }
-      await query(
+      const updated = await query<{ task_id: string }>(
         `UPDATE ${TASK}
          SET account_id = ?, account_name = ?, last_update_timestamp = ?
-         WHERE task_id = ? AND status = 'running'`,
+         WHERE task_id = ? AND status = 'running'
+         RETURNING task_id`,
         [acct.account_id, acct.name, now, taskId],
       );
-      return acct;
+      return { account: acct, updated: updated.length > 0 };
     });
+    if (outcome.updated) this.notify(await this.get(taskId));
+    return outcome.account;
   }
 
   /** 发布时登录失效或额度用完：任务回到 pending，清空账号字段。 */
   async requeueTask(taskId: string, now = new Date()) {
-    await this.query(
+    const updated = await this.query<{ task_id: string }>(
       `UPDATE ${TASK}
        SET status = 'pending', account_id = NULL, account_name = NULL,
            url = NULL, error_message = NULL, last_update_timestamp = ?
-       WHERE task_id = ? AND status = 'running'`,
+       WHERE task_id = ? AND status = 'running'
+       RETURNING task_id`,
       [now, taskId],
     );
+    if (updated.length) this.notify(await this.get(taskId));
   }
 
   // ─── 导出 ───────────────────────────────────────────────────────────────

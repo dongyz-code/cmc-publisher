@@ -47,4 +47,13 @@ export type CONF = {
       available?: boolean;
     }[];
   };
+  /**
+   * 发布状态推给 CMC 的地址和凭证。缺任一项则不推送。
+   * 这套账号由 CMC 接口管理单独发放，不复用 CMC 调用发布服务的账号。
+   */
+  cmc?: {
+    baseUrl?: string;
+    'app-id'?: string;
+    'app-secret'?: string;
+  };
 };

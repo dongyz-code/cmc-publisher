@@ -72,6 +72,7 @@ test('task assignment does not infer live platform quota from attempt counts', a
           return [task];
         if (sql.includes('SELECT a.account_id, a.name'))
           return [{ account_id: 'account-1', name: 'publisher' }];
+        if (sql.includes('RETURNING task_id')) return [{ task_id: 'task-1' }];
         return [];
       }),
   };
