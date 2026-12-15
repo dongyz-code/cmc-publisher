@@ -6,19 +6,26 @@ import { loginFailure } from '@/hooks/channel-login/failure.js';
 import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
+  connectOwnedSite,
+  syncOwnedSiteLogin,
+} from '@/hooks/customer-content/channels/site-api.js';
+import {
   ensureAccountBrowser,
   findAccountBrowser,
   releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
+import { isOwnedSite } from '@/store/tasks.js';
 
 import type {
   LoginBlock,
   LoginRequiredAction,
   LoginSessionSnapshot,
   LoginStage,
+  PublishAccount,
 } from '@repo/types';
+import type { SitePublishDeps } from '@/hooks/customer-content/channels/site-api.js';
 import type {
   LoginHarnessRequest,
   LoginHarnessResponse,
@@ -586,9 +593,53 @@ async function lockAccount<T>(
   }
 }
 
+async function finishOwnedSiteLogin(
+  store: TaskStore,
+  account: PublishAccount,
+  deps: SitePublishDeps,
+) {
+  let connection;
+  try {
+    connection = await connectOwnedSite(store, account, deps);
+  } catch (error) {
+    throw new ApiError(
+      error instanceof Error ? error.message : '自有站登录失败',
+    );
+  }
+  await syncOwnedSiteLogin(store, account, connection);
+  let status: LoginSessionWrite['status'] = 'failed';
+  let stage = 'failed';
+  let message = '账号或密码不正确，请编辑账号凭证';
+  let identity: string | null = null;
+  if (connection.ok) {
+    status = 'ready';
+    stage = 'ready';
+    identity = connection.username;
+    const bound = account.login_identity?.trim();
+    if (bound) identity = bound;
+    message = `已用保存的密码登录：${identity}`;
+  } else {
+    message = connection.message;
+  }
+  observed.delete(account.account_id);
+  const session = await createOrUpdate(store, account.account_id, {
+    session_id: randomUUID(),
+    status,
+    stage,
+    pending_request_id: null,
+    message,
+    account_identity: identity,
+    scan_app: null,
+    qr_version: 0,
+    qr_created_at: null,
+  });
+  return snapshot(store, session);
+}
+
 export async function startLoginSession(
   store: TaskStore,
   body: { account_id?: unknown },
+  deps: SitePublishDeps = {},
 ) {
   const accountId = requiredText(body?.account_id);
   try {
@@ -597,6 +648,9 @@ export async function startLoginSession(
       if (!account) throw new ApiError('账号不存在');
       if (await store.hasRunningTask(accountId))
         throw new ApiError('账号正在发布，请稍后登录');
+      if (isOwnedSite(account.channel)) {
+        return finishOwnedSiteLogin(store, account, deps);
+      }
       const rules = getChannelPrompt(account.channel);
       const loginUrl = account.login_url || rules.loginUrl;
       if (!loginUrl) throw new ApiError('请先在账号设置中配置登录地址');

@@ -6,14 +6,20 @@ import { withLoginLock } from '@/hooks/channel-login/activity.js';
 import { interpretLoginHarnessResult } from '@/hooks/channel-login/flow.js';
 import { getChannelPrompt } from '@/hooks/customer-content/channels/index.js';
 import {
+  connectOwnedSite,
+  syncOwnedSiteLogin,
+} from '@/hooks/customer-content/channels/site-api.js';
+import {
   ensureAccountBrowser,
   findAccountBrowser,
   releaseAccountBrowser,
 } from '@/hooks/customer-content/harness/browser-account.js';
 import { runLoginHarness } from '@/hooks/customer-content/harness/run-task.js';
 import { requiredText } from '@/hooks/customer-content/params.js';
+import { isOwnedSite } from '@/store/tasks.js';
 
 import type { PublishAccount } from '@repo/types';
+import type { SitePublishDeps } from '@/hooks/customer-content/channels/site-api.js';
 import type { LoginHarnessRequest } from '@/hooks/customer-content/harness/run-task.js';
 import type { LoginCheckResult, TaskStore } from '@/store/tasks.js';
 
@@ -121,13 +127,64 @@ export async function recordLoginIfBrowserOpen(
   }
 }
 
+async function checkOwnedSite(
+  store: TaskStore,
+  account: PublishAccount,
+  deps: SitePublishDeps,
+) {
+  const rules = getChannelPrompt(account.channel);
+  let connection;
+  try {
+    connection = await connectOwnedSite(store, account, deps);
+  } catch (error) {
+    throw new ApiError(
+      error instanceof Error ? error.message : '自有站登录失败',
+    );
+  }
+  await syncOwnedSiteLogin(store, account, connection);
+  let check: LoginCheckResult;
+  if (!connection.ok) {
+    check = {
+      login_status: 'login_required',
+      login_block: 'password',
+      error_message: connection.message,
+      account_identity: null,
+    };
+  } else {
+    const bound = account.login_identity?.trim();
+    let accountIdentity = connection.username;
+    if (bound) accountIdentity = bound;
+    check = {
+      login_status: 'ready',
+      login_block: null,
+      error_message: null,
+      account_identity: accountIdentity,
+    };
+  }
+  return {
+    ...check,
+    qr_image: null,
+    login_instructions: rules.loginSteps,
+  };
+}
+
 export async function checkAccount(
   store: TaskStore,
   body: { account_id?: string } | undefined,
+  deps: SitePublishDeps = {},
 ) {
   const accountId = requiredText(body?.account_id);
   const account = await store.getAccount(accountId);
   if (!account) throw new ApiError('账号不存在');
+  if (isOwnedSite(account.channel)) {
+    return withLoginLock(accountId, async () => {
+      if (await store.hasRunningTask(accountId))
+        throw new ApiError('账号正在发布，请稍后检查');
+      if (await store.hasActiveLoginSession(accountId))
+        throw new ApiError('账号正在登录会话中，请先完成或取消登录');
+      return checkOwnedSite(store, account, deps);
+    });
+  }
   return withLoginLock(accountId, async () => {
     if (await store.hasRunningTask(accountId))
       throw new ApiError('账号正在发布，请稍后检查');

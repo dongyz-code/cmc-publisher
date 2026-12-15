@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { dataDir, harnessRunDir, stageManuscript } from '@/configs/dirs.js';
 import { taskTimeoutMs } from '@/configs/static.js';
 import { LOGIN_REQUIRED } from '@/hooks/channel-login/phrase.js';
-import { spawnHarness } from '@/hooks/customer-content/harness/run-task.js';
 import { onlineTitleRules } from '@/hooks/customer-content/channels/prompt.js';
+import { spawnHarness } from '@/hooks/customer-content/harness/run-task.js';
 
 import type { PublishAccount, PublishTaskInfo } from '@repo/types';
 import type { TaskResult, TaskStore } from '@/store/tasks.js';
@@ -427,23 +427,100 @@ async function login(
   return result.token;
 }
 
-async function listExact(
-  deps: SitePublishDeps,
-  origin: string,
-  token: string,
-  title: string,
+type OwnedReader = <T>(path: string, body: unknown) => Promise<T>;
+
+export type OwnedSiteConnection =
+  | { ok: false; message: string }
+  | { ok: true; username: string; read: OwnedReader; write: OwnedReader };
+
+/** 用账号里保存的密码登录。密码被拒绝时返回说明；网络失败继续抛出，不改登录状态。 */
+export async function connectOwnedSite(
+  store: Pick<TaskStore, 'getAccountCredentials'>,
+  account: Pick<PublishAccount, 'account_id' | 'login_url'>,
+  deps: SitePublishDeps = {},
+): Promise<OwnedSiteConnection> {
+  const credentials = await store.getAccountCredentials(account.account_id);
+  const loginUrl = credentials?.login_url || account.login_url;
+  const username = credentials?.login_name?.trim();
+  const password = credentials?.password;
+  if (!loginUrl || !username || !password) {
+    return {
+      ok: false,
+      message: '请先在账号设置中配置登录名、密码和登录地址',
+    };
+  }
+  let origin = '';
+  try {
+    origin = siteApiOrigin(loginUrl);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : '自有站登录地址无效';
+    return { ok: false, message };
+  }
+  let token = '';
+  try {
+    token = await login(deps, origin, username, password);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '自有站登录失败';
+    if (message === LOGIN_REQUIRED) {
+      return { ok: false, message: '账号或密码不正确，请编辑账号凭证' };
+    }
+    throw error instanceof Error ? error : new Error(message);
+  }
+  let current = token;
+  let refreshed = false;
+  const send = async <T>(
+    path: string,
+    body: unknown,
+    readOnly: boolean,
+  ): Promise<T> => {
+    try {
+      return await postJson<T>(deps, origin, path, body, current, readOnly);
+    } catch (error) {
+      const rejected =
+        error instanceof SiteRequestError && error.message === LOGIN_REQUIRED;
+      if (!readOnly || refreshed || !rejected) throw error;
+      current = await login(deps, origin, username, password);
+      refreshed = true;
+      return await postJson<T>(deps, origin, path, body, current, readOnly);
+    }
+  };
+  return {
+    ok: true,
+    username,
+    read: (path, body) => send(path, body, true),
+    write: (path, body) => send(path, body, false),
+  };
+}
+
+export async function syncOwnedSiteLogin(
+  store: Pick<TaskStore, 'applyLoginCheck'>,
+  account: Pick<PublishAccount, 'account_id' | 'login_identity'>,
+  connection: OwnedSiteConnection,
 ) {
-  const result = await postJson<{ list?: WikiRow[] }>(
-    deps,
-    origin,
-    '/api/science/wiki/list',
-    {
-      keyword: title,
-      limit: [0, 200],
-    },
-    token,
-    true,
-  );
+  if (!connection.ok) {
+    await store.applyLoginCheck(account.account_id, {
+      login_status: 'login_required',
+      login_block: 'password',
+      error_message: connection.message,
+      account_identity: null,
+    });
+    return;
+  }
+  const bound = account.login_identity?.trim();
+  await store.applyLoginCheck(account.account_id, {
+    login_status: 'ready',
+    login_block: null,
+    error_message: null,
+    account_identity: bound || connection.username,
+  });
+}
+
+async function listExact(read: OwnedReader, title: string) {
+  const result = await read<{ list?: WikiRow[] }>('/api/science/wiki/list', {
+    keyword: title,
+    limit: [0, 200],
+  });
   if (!Array.isArray(result?.list))
     throw new Error('自有站文章列表返回格式无效');
   return result.list.filter((item) => item.title === title);
@@ -464,48 +541,33 @@ export async function publishOwnedSite(
   });
   let writeStarted = false;
   try {
-    const credentials = await store.getAccountCredentials(account.account_id);
-    const loginUrl = credentials?.login_url || account.login_url;
-    const username = credentials?.login_name?.trim();
-    const password = credentials?.password;
-    if (!loginUrl || !username || !password) return failed(LOGIN_REQUIRED);
-    const origin = siteApiOrigin(loginUrl);
-    const token = await login(deps, origin, username, password);
-    const diseases = await postJson<{ picklist?: { disease?: Disease[] } }>(
-      deps,
-      origin,
-      '/api/science/disease/options',
-      { picklist: ['disease'] },
-      token,
-      true,
-    );
+    const connection = await connectOwnedSite(store, account, deps);
+    await syncOwnedSiteLogin(store, account, connection);
+    if (!connection.ok) return failed(connection.message);
+    const diseases = await connection.read<{
+      picklist?: { disease?: Disease[] };
+    }>('/api/science/disease/options', { picklist: ['disease'] });
     const library = diseases.picklist?.disease ?? [];
     const chosen = await chooseFromManuscript(task, library, deps);
     const title = chosen.title;
-    const existing = await listExact(deps, origin, token, title);
+    const existing = await listExact(connection.read, title);
     const content =
       task.content_html.trim() || chosen.content_html || wikiContent(task);
     const diseaseIds = wikiDiseaseIds(chosen.diseases, library);
     writeStarted = true;
-    await postJson(
-      deps,
-      origin,
-      '/api/science/wiki/options',
-      {
-        add: {
-          title,
-          notes: '',
-          channel: COLUMN,
-          diseases: diseaseIds,
-          author: DEFAULT_AUTHOR,
-          abstract: wikiAbstract(content, task.summary),
-          content,
-        },
+    await connection.write('/api/science/wiki/options', {
+      add: {
+        title,
+        notes: '',
+        channel: COLUMN,
+        diseases: diseaseIds,
+        author: DEFAULT_AUTHOR,
+        abstract: wikiAbstract(content, task.summary),
+        content,
       },
-      token,
-    );
+    });
 
-    const created = (await listExact(deps, origin, token, title)).filter(
+    const created = (await listExact(connection.read, title)).filter(
       (item) => !existing.some((before) => before.id === item.id),
     );
     if (created.length !== 1 || !created[0].id)
@@ -520,15 +582,9 @@ export async function publishOwnedSite(
       };
     }
 
-    await postJson(
-      deps,
-      origin,
-      '/api/science/wiki/options',
-      {
-        publish: { ids: [articleId] },
-      },
-      token,
-    );
+    await connection.write('/api/science/wiki/options', {
+      publish: { ids: [articleId] },
+    });
     return {
       status: 'reviewing',
       url: ownedSiteLinks(articleId).join('\n'),
@@ -553,27 +609,18 @@ export async function reviewOwnedSite(
   deps: SitePublishDeps = {},
 ): Promise<TaskResult> {
   try {
-    const credentials = await store.getAccountCredentials(account.account_id);
-    const loginUrl = credentials?.login_url || account.login_url;
-    const username = credentials?.login_name?.trim();
-    const password = credentials?.password;
-    if (!loginUrl || !username || !password) throw new Error(LOGIN_REQUIRED);
-    const origin = siteApiOrigin(loginUrl);
-    const token = await login(deps, origin, username, password);
-    const diseases = await postJson<{ picklist?: { disease?: Disease[] } }>(
-      deps,
-      origin,
-      '/api/science/disease/options',
-      { picklist: ['disease'] },
-      token,
-      true,
-    );
+    const connection = await connectOwnedSite(store, account, deps);
+    await syncOwnedSiteLogin(store, account, connection);
+    if (!connection.ok) throw new Error(connection.message);
+    const diseases = await connection.read<{
+      picklist?: { disease?: Disease[] };
+    }>('/api/science/disease/options', { picklist: ['disease'] });
     const chosen = await chooseFromManuscript(
       task,
       diseases.picklist?.disease ?? [],
       deps,
     );
-    const rows = await listExact(deps, origin, token, chosen.title);
+    const rows = await listExact(connection.read, chosen.title);
     if (rows.length !== 1 || !rows[0]?.id) {
       return {
         status: 'reviewing',

@@ -29,6 +29,12 @@ export type WorkerDeps = {
   reviewSite?: typeof reviewOwnedSite;
 };
 
+function canPublishAccount(account: PublishAccount) {
+  if (account.login_status === 'ready') return true;
+  if (!account.channel || !isOwnedSite(account.channel)) return false;
+  return account.login_status === 'unknown';
+}
+
 function isDefiniteQuotaExhaustion(message: string | null) {
   if (!message) return false;
   return /(?:今日)?额度已用完|剩余(?:可发布)?篇数?\s*(?:为\s*)?0(?:篇)?|剩余\s*0\s*篇|今日发布次数已达上限/u.test(
@@ -99,7 +105,7 @@ export async function runClaimedTask(
     );
     if (!next) return undefined;
     const loaded = await store.getAccount(next.account_id);
-    if (!loaded || loaded.login_status !== 'ready') {
+    if (!loaded || !canPublishAccount(loaded)) {
       if (loaded) return nextLoggedInAccount(loaded);
       await store.requeueTask(task.task_id);
       return undefined;
@@ -119,7 +125,7 @@ export async function runClaimedTask(
   };
   try {
     while (account) {
-      if (account.login_status !== 'ready') {
+      if (!canPublishAccount(account)) {
         account = await nextLoggedInAccount(account);
         continue;
       }

@@ -285,6 +285,27 @@ test('generic quota diagnostic is not refunded as definite exhaustion', async ()
   assert.ok(!f.events.includes('requeue'));
 });
 
+test('owned site that has not been checked still publishes with the saved password', async () => {
+  const f = fixture();
+  f.task.channel = '自有站';
+  f.account.channel = '自有站';
+  f.account.login_status = 'unknown';
+  let published = 0;
+  f.deps.publishSite = async () => {
+    published += 1;
+    return {
+      status: 'reviewing',
+      url: 'https://www.aihealthily.com/article/1',
+      error_message: null,
+      remaining_quota: null,
+    };
+  };
+  await runClaimedTask(f.store, f.task.task_id, f.deps);
+  assert.equal(published, 1);
+  assert.deepEqual(f.events, ['finish']);
+  assert.equal(f.isHeld(), false);
+});
+
 test('owned-site failures record an error without opening or closing a browser', async () => {
   const f = fixture();
   f.task.channel = '自有站';

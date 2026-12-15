@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { closeAccount } from '@/hooks/customer-content/account.js';
-import { recordLoginIfBrowserOpen } from './check.js';
+import { checkAccount, recordLoginIfBrowserOpen } from './check.js';
 
 import type { PublishAccount } from '@repo/types';
 import type { LoginCheckResult, TaskStore } from '@/store/tasks.js';
@@ -78,6 +79,50 @@ test('a failed page read keeps the previous login status and still allows close'
     },
   });
   assert.equal(checked, false);
+});
+
+test('owned-site login check signs in with the saved password and does not open a browser', async () => {
+  const checks: LoginCheckResult[] = [];
+  const bodies: unknown[] = [];
+  const store = {
+    getAccount: async () =>
+      ({
+        ...account,
+        channel: '自有站',
+        login_url: 'https://example.test/admin/login',
+        login_identity: null,
+      }) as PublishAccount,
+    hasRunningTask: async () => false,
+    hasActiveLoginSession: async () => false,
+    getAccountCredentials: async () => ({
+      login_url: 'https://example.test/admin/login',
+      login_name: 'editor',
+      password: 'secret',
+    }),
+    applyLoginCheck: async (_id: string, check: LoginCheckResult) => {
+      checks.push(check);
+    },
+  } as unknown as TaskStore;
+  const result = await checkAccount(
+    store,
+    { account_id: account.account_id },
+    {
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ data: { token: 'token-1' } });
+      },
+    },
+  );
+  assert.equal(result.login_status, 'ready');
+  assert.equal(result.account_identity, 'editor');
+  assert.equal(result.qr_image, null);
+  assert.equal(checks[0]?.login_status, 'ready');
+  assert.deepEqual(bodies, [
+    {
+      username: 'editor',
+      password: createHash('sha256').update('editorsecret').digest('hex'),
+    },
+  ]);
 });
 
 test('account close reads login before it releases the browser', async () => {

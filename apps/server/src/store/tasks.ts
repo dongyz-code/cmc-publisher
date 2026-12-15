@@ -1,12 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import dayjs from 'dayjs';
-import utc from 'dayjs/plugin/utc.js';
-
-dayjs.extend(utc);
-
-const BEIJING_OFFSET_MINUTES = 8 * 60;
 import { PostgreSql, pgsqlHelper } from '@m170/sql';
 import { models } from '@repo/tables';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc.js';
 import { prefixMap } from '@/configs/utils.js';
 import { migrateDatabase } from '@/database/index.js';
 import { pushPublishStatus } from '@/hooks/customer-content/status-push.js';
@@ -23,6 +19,10 @@ import type {
   PublishTaskListItem,
   PublishTaskStatus,
 } from '@repo/types';
+
+dayjs.extend(utc);
+
+const BEIJING_OFFSET_MINUTES = 8 * 60;
 
 const publishModels = {
   publish_account: models.publish_account,
@@ -83,9 +83,15 @@ function readyAccountQuery(
   const channelName = canonicalChannel(channel);
   const channelDefault = CHANNEL_DAILY_LIMIT[channelName] ?? null;
   const accountChannels = channelGroup(channel);
+  // 自有站保存了密码。还没探活的账号可以领任务，执行时再用密码登录。
+  // 密码已被拒绝的账号保持 login_required，等凭证改过并回到 unknown 后再领。
+  let loggedIn = `a.login_status = 'ready'`;
+  if (isOwnedSite(channelName)) {
+    loggedIn = `a.login_status IN ('ready', 'unknown')`;
+  }
   const filters = [
     `a.channel IN (${accountChannels.map(() => '?').join(', ')})`,
-    `a.login_status = 'ready'`,
+    loggedIn,
     `a.browser_hold = FALSE`,
     `(a.quota_blocked_at IS NULL OR a.quota_blocked_at < ?)`,
     `NOT EXISTS (

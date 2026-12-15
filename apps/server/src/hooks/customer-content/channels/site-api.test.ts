@@ -24,12 +24,22 @@ function fixture(t: TestContext) {
     summary: null,
   } as PublishTaskInfo;
   const account = { account_id: 'account-1' } as PublishAccount;
+  const loginChecks: Array<{
+    login_status: string;
+    error_message: string | null;
+  }> = [];
   const store = {
     getAccountCredentials: async () => ({
       login_url: 'https://example.test/admin/login',
       login_name: 'test',
       password: 'test',
     }),
+    applyLoginCheck: async (
+      _id: string,
+      check: { login_status: string; error_message: string | null },
+    ) => {
+      loginChecks.push(check);
+    },
   } as unknown as TaskStore;
   const calls: Array<{ path: string; body: any }> = [];
   let created = false;
@@ -111,6 +121,7 @@ function fixture(t: TestContext) {
       preparedHtml = value;
     },
     harnessCalls: () => harnessCalls,
+    loginChecks,
     run: () => publishOwnedSite(store, task, account, deps),
   };
 }
@@ -131,10 +142,10 @@ test('owned-site API preserves headings and formatting and returns seven links f
     f.task.title,
   );
   assert.equal(f.harnessCalls(), 1);
-  assert.deepEqual(
-    f.calls.find((call) => call.body.add)?.body.add.diseases,
-    ['disease-1'],
-  );
+  assert.equal(f.loginChecks[0]?.login_status, 'ready');
+  assert.deepEqual(f.calls.find((call) => call.body.add)?.body.add.diseases, [
+    'disease-1',
+  ]);
 });
 
 test('HTML manuscript matches the longest disease name and asks AI only for the title', async (t) => {
@@ -142,10 +153,9 @@ test('HTML manuscript matches the longest disease name and asks AI only for the 
   f.task.content_html = '<h2>2型糖尿病</h2><p>规范治疗方式</p>';
   f.task.title = '疾病治疗';
   assert.equal((await f.run()).status, 'reviewing');
-  assert.deepEqual(
-    f.calls.find((call) => call.body.add)?.body.add.diseases,
-    ['disease-3'],
-  );
+  assert.deepEqual(f.calls.find((call) => call.body.add)?.body.add.diseases, [
+    'disease-3',
+  ]);
   assert.equal(f.harnessCalls(), 1);
 });
 
@@ -227,9 +237,46 @@ test('HTTP authentication failure stops before AI or write operations', async (t
     requests += 1;
     return new Response('', { status: 401 });
   };
-  assert.equal((await f.run()).error_message, '需要重新登录');
+  assert.equal(
+    (await f.run()).error_message,
+    '账号或密码不正确，请编辑账号凭证',
+  );
+  assert.equal(f.loginChecks[0]?.login_status, 'login_required');
   assert.equal(requests, 1);
   assert.equal(f.harnessCalls(), 0);
+});
+
+test('a read that loses login signs in once more and continues', async (t) => {
+  const f = fixture(t);
+  const fetch = f.deps.fetch!;
+  let reads = 0;
+  f.deps.fetch = async (url, init) => {
+    if (String(url).endsWith('/disease/options') && ++reads === 1) {
+      return new Response('', { status: 401 });
+    }
+    return fetch(url, init);
+  };
+  assert.equal((await f.run()).status, 'reviewing');
+  assert.equal(
+    f.calls.filter((call) => String(call.path).endsWith('/auth/login')).length,
+    2,
+  );
+});
+
+test('missing saved password stops before calling the site', async (t) => {
+  const f = fixture(t);
+  f.store.getAccountCredentials = async () => ({
+    login_url: 'https://example.test/admin/login',
+    login_name: 'test',
+    password: null,
+  });
+  const result = await f.run();
+  assert.equal(
+    result.error_message,
+    '请先在账号设置中配置登录名、密码和登录地址',
+  );
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.loginChecks[0]?.login_status, 'login_required');
 });
 
 test('malformed article list stops before writing', async (t) => {
@@ -304,10 +351,7 @@ test('only choice.json in the harness workspace is read', async (t) => {
     );
     return { code: 0, detail: '', answer: '', workspace };
   };
-  assert.match(
-    (await f.run()).error_message!,
-    /未能从稿件确定关联疾病/,
-  );
+  assert.match((await f.run()).error_message!, /未能从稿件确定关联疾病/);
 });
 
 test('same-task retry reuses prepared upload and a changed upload invalidates it', async (t) => {

@@ -8,6 +8,7 @@ import {
   cancelLoginSession,
   getLoginSessionStatus,
   respondLoginSession,
+  startLoginSession,
 } from './session.js';
 
 import type {
@@ -152,6 +153,50 @@ test('cancelling during a locked login action closes the account browser', async
   unblockLookup();
   await assert.rejects(action, /账号浏览器已关闭/);
   assert.equal(stored.status, 'cancelled');
+});
+
+test('owned-site login uses the saved password and finishes without a browser', async () => {
+  let loginCalls = 0;
+  let stored: LoginSessionRecord | null = null;
+  const store = {
+    getAccount: async () => ({
+      account_id: 'owned-site',
+      channel: '自有站',
+      login_url: 'https://example.test/admin/login',
+      login_identity: '百科编辑',
+    }),
+    hasRunningTask: async () => false,
+    getAccountCredentials: async () => ({
+      login_url: 'https://example.test/admin/login',
+      login_name: 'editor',
+      password: 'secret',
+    }),
+    applyLoginCheck: async () => undefined,
+    getLoginSession: async () => stored,
+    saveLoginSession: async (write: LoginSessionWrite) => {
+      stored = {
+        ...write,
+        create_timestamp: new Date(),
+        last_update_timestamp: new Date(),
+      };
+    },
+  } as unknown as TaskStore;
+  const result = await startLoginSession(
+    store,
+    { account_id: 'owned-site' },
+    {
+      fetch: async () => {
+        loginCalls += 1;
+        return Response.json({ data: { token: 'token-1' } });
+      },
+    },
+  );
+  assert.equal(loginCalls, 1);
+  assert.equal(result.status, 'ready');
+  assert.equal(result.stage, 'ready');
+  assert.equal(result.required_action, 'none');
+  assert.equal(result.account_identity, '百科编辑');
+  assert.match(result.message, /已用保存的密码登录：百科编辑/);
 });
 
 test('Harness runner stops its child process when aborted', async () => {
